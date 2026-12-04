@@ -20,6 +20,47 @@ function icon(name) {
     return svg;
 }
 
+function treeIcon(doc) {
+    const fallback = () => icon(doc.path === "/" ? "iconFilesRoot" : "iconFile");
+    const value = typeof doc.icon === "string" ? doc.icon.trim().replaceAll("&amp;", "&") : "";
+    if (!value || /[\\\u0000-\u001f\u007f]/.test(value)) return fallback();
+
+    if (/^[\da-f]{1,6}(?:-[\da-f]{1,6})*$/i.test(value)) {
+        const codePoints = value.split("-").map(part => Number.parseInt(part, 16));
+        if (codePoints.some(point => point < 0x20 || point > 0x10ffff || (point >= 0xd800 && point <= 0xdfff))) return fallback();
+        const emoji = element("span", "ct-tree-icon", codePoints.map(point => String.fromCodePoint(point)).join(""));
+        emoji.setAttribute("aria-hidden", "true");
+        return emoji;
+    }
+
+    let src;
+    if (/^\/?api\/icon\/getDynamicIcon(?:\?|$)/.test(value)) {
+        src = "/" + value.replace(/^\//, "");
+    } else if (/^https?:\/\//i.test(value)) {
+        try {
+            const url = new URL(value);
+            if (url.username || url.password) return fallback();
+            src = url.href;
+        } catch {
+            return fallback();
+        }
+    } else {
+        const parts = value.replace(/^\/?emojis\//, "").split("/");
+        if (!/\.(?:gif|jpe?g|png|svg|webp|avif|ico|bmp)$/i.test(parts.at(-1)) ||
+            /^[a-z][\w+.-]*:/i.test(value) || parts.some(part => !part || part === "." || part === "..")) return fallback();
+        src = "/emojis/" + parts.map(encodeURIComponent).join("/");
+    }
+
+    const image = element("img", "ct-tree-icon");
+    image.alt = "";
+    image.draggable = false;
+    image.loading = "lazy";
+    image.referrerPolicy = "no-referrer";
+    image.addEventListener("error", () => image.replaceWith(fallback()), {once: true});
+    image.src = src;
+    return image;
+}
+
 function button(label, className = "ct-button", iconName) {
     const node = element("button", className);
     node.type = "button";
@@ -134,6 +175,12 @@ export class CardTreeView {
             if (action === "create-child" && doc) this.run(() => this.createChild(doc));
         });
         this.onDocumentClick = event => {
+            // SiYuan checks the target's current ancestors at window to detect outside clicks.
+            // A synchronous re-render can detach the target while its event still bubbles.
+            if (this.dock && !this.mobile && !this.root.contains(event.target) &&
+                event.composedPath().includes(this.root) && this.root.closest(".layout--float")) {
+                event.stopPropagation();
+            }
             if (!this.contextMenu.contains(event.target)) this.hideContextMenu();
             if (!this.mobileOptionsPanel.hidden && !this.mobileOptions.contains(event.target)) {
                 this.setMoreOpen(false);
@@ -225,8 +272,7 @@ export class CardTreeView {
         this.applyAppearance();
         this.mobileTitle.hidden = !compactLayout;
         this.layoutOptions.hidden = !compactLayout;
-        if (compactLayout) this.root.querySelector(".ct-tree-heading").after(this.breadcrumb);
-        else this.root.querySelector(".ct-toolbar-title").prepend(this.breadcrumb);
+        this.breadcrumb.hidden = compactLayout;
         this.renderContext();
         this.updateTreeVisibility();
         this.applyMobileLayout();
@@ -477,7 +523,7 @@ export class CardTreeView {
         this.tree.replaceChildren();
         for (const notebook of this.store.notebooks) {
             this.tree.append(this.treeNode({
-                notebookId: notebook.id, path: "/", id: "", title: notebook.name,
+                notebookId: notebook.id, path: "/", id: "", title: notebook.name, icon: notebook.icon,
                 subFileCount: notebook.subFileCount || 1,
             }, 1));
         }
@@ -511,7 +557,7 @@ export class CardTreeView {
             event.stopPropagation();
             this.store.toggle(doc.notebookId, doc.path);
         });
-        row.append(toggle, icon(doc.path === "/" ? "iconFilesRoot" : "iconFile"), element("span", "ct-tree-text", doc.title));
+        row.append(toggle, treeIcon(doc), element("span", "ct-tree-text", doc.title));
         if (doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
         if (doc.id) {
             const menu = button("笔记菜单", "ct-button ct-tree-menu", "iconMore");
@@ -578,13 +624,9 @@ export class CardTreeView {
             const separator = element("span", "ct-crumb-separator", "/");
             separator.setAttribute("aria-hidden", "true");
             current = button(selection.title, "ct-crumb");
-            if (this.compactLayout) {
-                current.addEventListener("click", () => this.store.select(selection));
-            } else {
-                current.title = `打开笔记：${selection.title}`;
-                current.setAttribute("aria-label", current.title);
-                current.addEventListener("click", () => this.actions.open(selection.id));
-            }
+            current.title = `打开笔记：${selection.title}`;
+            current.setAttribute("aria-label", current.title);
+            current.addEventListener("click", () => this.actions.open(selection.id));
             this.breadcrumb.append(ancestors, separator);
         }
         current.classList.add("ct-crumb-current");

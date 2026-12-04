@@ -41,6 +41,80 @@ function doc(id, path, title, subFileCount = 0) {
     return {id, path, title, subFileCount, notebookId: "box", mtime: 1};
 }
 
+test("tree nodes show notebook and document icons, with a fallback for invalid or missing images", async t => {
+    const icons = {
+        emoji: "1f469-200d-1f4bb",
+        custom: "目录/文档 图标.svg",
+        dynamic: "api/icon/getDynamicIcon?type=1&amp;color=blue",
+        network: "https://example.invalid/icons/doc.png",
+        invalid: "110000",
+        missing: "",
+    };
+    const entries = Object.entries(icons).map(([id, icon]) => ({...doc(id, `/${id}.sy`, id), icon}));
+    const {store, root} = mount(t, {"/": entries});
+    store.api.notebooks = async () => [{id: "box", name: "知识库", icon: "1f4da"}];
+    await store.start();
+
+    const treeRow = path => root.querySelector(`[data-tree-key="box:${path}"]`);
+    const treeIcon = id => treeRow(`/${id}.sy`).querySelector(".ct-tree-icon");
+    assert.equal(treeRow("/").querySelector(".ct-tree-icon").textContent, "📚");
+    assert.equal(treeIcon("emoji").textContent, "👩‍💻");
+    assert.equal(treeIcon("emoji").getAttribute("aria-hidden"), "true");
+    assert.equal(treeIcon("custom").getAttribute("src"), "/emojis/%E7%9B%AE%E5%BD%95/%E6%96%87%E6%A1%A3%20%E5%9B%BE%E6%A0%87.svg");
+    assert.equal(treeIcon("dynamic").getAttribute("src"), "/api/icon/getDynamicIcon?type=1&color=blue");
+    assert.equal(treeIcon("network").getAttribute("src"), icons.network);
+
+    treeIcon("network").dispatchEvent(new window.Event("error"));
+    for (const id of ["network", "invalid", "missing"]) {
+        assert.ok(treeRow(`/${id}.sy`).querySelector('svg > use[href="#iconFile"]'));
+    }
+});
+
+test("desktop Dock preserves internal card and tree clicks while allowing outside clicks to close it", async t => {
+    const folder = doc("folder", "/folder.sy", "父文档", 1);
+    const child = doc("child", "/folder/child.sy", "子文档");
+    const {store, root} = mount(t, {"/": [folder], "/folder.sy": [child]}, "dock");
+    const floatingDock = document.createElement("aside");
+    floatingDock.className = "layout--float";
+    root.before(floatingDock);
+    floatingDock.append(root);
+    await store.start();
+
+    let windowClicks = 0;
+    window.addEventListener("click", event => {
+        windowClicks++;
+        // SiYuan checks the target's current DOM ancestors even if it was detached by a handler.
+        if (floatingDock.classList.contains("layout--float") && !event.target.closest(".layout--float")) {
+            floatingDock.hidden = true;
+        }
+    });
+
+    root.querySelector(".ct-card-children span").click();
+    await new Promise(setImmediate);
+    assert.equal(store.selection.id, folder.id);
+    assert.ok(root.querySelector('[data-doc-id="child"]'));
+    assert.equal(floatingDock.hidden, false);
+
+    root.querySelector(".ct-up").click();
+    await new Promise(setImmediate);
+    root.querySelector(".ct-tree-toggle").click();
+    root.querySelector('[data-tree-key="box:/folder.sy"] .ct-tree-text').click();
+    await new Promise(setImmediate);
+    assert.equal(store.selection.id, folder.id);
+    assert.equal(floatingDock.hidden, false);
+
+    document.body.click();
+    assert.equal(floatingDock.hidden, true);
+
+    floatingDock.classList.remove("layout--float");
+    floatingDock.hidden = false;
+    root.querySelector(".ct-up").click();
+    await new Promise(setImmediate);
+    const beforePinnedClick = windowClicks;
+    root.querySelector(".ct-card-children span").click();
+    assert.equal(windowClicks, beforePinnedClick + 1);
+});
+
 test("card modification dates show padded local hours and minutes", async t => {
     const year = new Date().getFullYear();
     const sameYear = new Date(year, 10, 21, 0, 5, 48);
@@ -174,11 +248,15 @@ test("mobile view switches preserve the card nodes, local filter and current bra
     const choice = root.querySelector('[data-layout="masonry"]');
     root.querySelector(".ct-tree-toggle").click();
     assert.equal(root.dataset.treeVisible, "true");
+    assert.equal(root.querySelector(".ct-breadcrumb").hidden, true);
+    assert.equal(root.querySelector(".ct-tree-pane .ct-breadcrumb"), null);
     assert.equal(root.querySelector(".ct-mobile-options").hidden, false);
     moreToggle.click();
     assert.equal(moreToggle.getAttribute("aria-expanded"), "true");
     choice.click();
     assert.equal(root.dataset.treeVisible, "false");
+    assert.equal(root.querySelector(".ct-breadcrumb").hidden, true);
+    assert.equal(root.querySelector(".ct-mobile-title").textContent, "父文档");
     assert.equal(choice.getAttribute("aria-pressed"), "true");
     assert.equal(moreToggle.getAttribute("aria-expanded"), "false");
     assert.equal(root.querySelector(".ct-mobile-options-panel").hidden, true);
@@ -226,7 +304,7 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
     const sort = menu.querySelector(".ct-mobile-options-panel").firstElementChild;
     assert.ok(sort.matches(".ct-sort"));
     assert.equal(sort.querySelector('[aria-selected="true"]').dataset.sort, "tree");
-    assert.ok(root.querySelector(".ct-tree-pane > .ct-breadcrumb"));
+    assert.equal(root.querySelector(".ct-breadcrumb").hidden, true);
     assert.equal(menu.hidden, false);
     assert.equal(root.dataset.layout, "list");
     assert.equal(input.parentElement.hidden, false);
@@ -248,6 +326,7 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
     assert.equal(root.querySelector(".ct-sort").closest(".ct-mobile-options"), menu);
     assert.equal(root.querySelector(".ct-expand-workspace").closest(".ct-mobile-options"), menu);
     assert.equal(root.querySelector(".ct-breadcrumb").closest(".ct-toolbar"), root.firstElementChild);
+    assert.equal(root.querySelector(".ct-breadcrumb").hidden, false);
     assert.equal(input.value, "星图");
     assert.equal(root.querySelector(".ct-card"), card);
     assert.equal(store.selection.id, "parent");
