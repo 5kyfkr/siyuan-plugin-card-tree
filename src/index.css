@@ -66,7 +66,7 @@
 .ct-workspace .ct-tree-scroll::-webkit-scrollbar, .ct-workspace .ct-card-scroll::-webkit-scrollbar { display: none; width: 0; height: 0; }
 .ct-tree-scroll:focus-visible, .ct-card-scroll:focus-visible { outline: 2px solid var(--ct-accent); outline-offset: -2px; }
 .ct-scrollbar { position: absolute; top: 4px; right: 2px; bottom: 4px; width: 10px; z-index: 1; opacity: 0; pointer-events: none; touch-action: none; transition: opacity .16s ease-out; }
-.ct-scrollbar-thumb { position: absolute; top: 0; left: 3px; width: 4px; border-radius: 4px; background: var(--ct-muted); opacity: .55; cursor: grab; }
+.ct-scrollbar-thumb { position: absolute; top: 0; inset-inline: 0; margin-inline: auto; width: 4px; border-radius: 4px; background: var(--ct-muted); opacity: .55; cursor: grab; }
 .ct-scroll-area:hover > .ct-scrollbar, .ct-scroll-area:focus-within > .ct-scrollbar, .ct-scroll-area[data-scrolling="true"] > .ct-scrollbar, .ct-scroll-area[data-dragging="true"] > .ct-scrollbar { opacity: 1; pointer-events: auto; }
 .ct-scrollbar:hover .ct-scrollbar-thumb { opacity: .85; }
 .ct-scroll-area[data-dragging="true"] .ct-scrollbar-thumb { opacity: 1; cursor: grabbing; }
@@ -93,7 +93,10 @@
 .ct-create-dialog-card h3 { margin: 0 0 14px; color: var(--ct-text); font-size: calc(var(--ct-font-size) + 3px); }
 .ct-create-dialog-input { width: 100%; min-height: 32px; padding: 6px 8px; border: 1px solid var(--ct-border); border-radius: 5px; color: var(--ct-text); background: var(--ct-sidebar); }
 .ct-create-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
-.ct-main { display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; padding: 0 12px; background: var(--ct-card-canvas); }
+.ct-main { --ct-card-inset: 12px; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; padding: 0 var(--ct-card-inset); background: var(--ct-card-canvas); }
+/* Place the overlay in the existing padding outside the card scroll area. */
+.ct-main > .ct-scroll-area { overflow: visible; }
+.ct-main > .ct-scroll-area > .ct-scrollbar { right: calc(-1 * var(--ct-card-inset)); width: var(--ct-card-inset); }
 .ct-context-count { display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 24px; padding: 3px 8px; border: 1px solid var(--ct-accent); border-radius: 999px; color: var(--ct-accent); background: var(--ct-selected); font-size: var(--ct-font-meta); line-height: 1.4; white-space: nowrap; }
 .ct-search { position: relative; display: flex; align-items: center; min-width: 0; margin: 8px 0 0; }
 .ct-search > svg { position: absolute; left: 9px; width: 13px; height: 13px; color: var(--ct-muted); pointer-events: none; }
@@ -134,7 +137,7 @@
 .ct-workspace-dialog--mobile { max-width: 100vw; max-height: 100dvh; border-radius: 0; padding-top: env(safe-area-inset-top); padding-bottom: env(safe-area-inset-bottom); }
 .ct-workspace[data-compact-layout] .ct-search-input { height: 36px; min-height: 36px; padding-top: 6px; padding-bottom: 6px; font-size: max(16px, var(--ct-font-size)); line-height: 24px; }
 @container (max-width: 680px) {
-    .ct-main { padding: 0 8px; }
+    .ct-main { --ct-card-inset: 8px; }
     .ct-tree-pane { width: 180px; }
     .ct-grid { gap: 8px; }
 }
@@ -202,7 +205,7 @@
         margin-inline-end: calc(var(--ct-tree-action-width) + var(--ct-tree-row-gap));
     }
 }
-.ct-workspace[data-compact-layout] .ct-main { padding: 0 var(--ct-mobile-inset); }
+.ct-workspace[data-compact-layout] .ct-main { --ct-card-inset: var(--ct-mobile-inset); }
 .ct-workspace[data-compact-layout] .ct-search { margin: 0 0 8px; }
 .ct-workspace[data-compact-layout] .ct-search-input { height: 44px; background: var(--ct-surface); color: var(--ct-text); border: 1px solid transparent; border-radius: 10px; }
 .ct-workspace[data-compact-layout] .ct-search-input::placeholder { color: var(--ct-muted); opacity: 1; }
