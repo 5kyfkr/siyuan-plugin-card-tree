@@ -115,6 +115,55 @@ test("desktop Dock preserves internal card and tree clicks while allowing outsid
     assert.equal(windowClicks, beforePinnedClick + 1);
 });
 
+test("card menus open by button and desktop right-click and create under the selected card", async t => {
+    const parent = doc("parent", "/parent.sy", "???", 1);
+    const leaf = doc("leaf", "/leaf.sy", "????");
+    const branches = {"/": [parent, leaf]};
+    const opened = [];
+    const {store, root} = mount(t, branches, "tab", {}, {open: id => opened.push(id)});
+    const requests = [];
+    store.api.createDoc = async (notebook, path, markdown, parentID) => {
+        requests.push({notebook, path, parentID});
+        branches[leaf.path] = [doc("new-child", "/leaf/new-child.sy", "???")];
+        return "new-child";
+    };
+    await store.start();
+    const menu = root.querySelector(".ct-context-menu");
+    const [first, second] = root.querySelectorAll(".ct-card-menu");
+    assert.equal(root.querySelectorAll(".ct-card-footer > .ct-card-menu").length, 2);
+    first.click();
+    assert.equal(menu.hidden, false);
+    assert.equal(first.getAttribute("aria-expanded"), "true");
+    menu.querySelector('[role="menuitem"]').dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+    assert.equal(menu.hidden, true);
+    assert.equal(document.activeElement, first);
+
+    first.click();
+    menu.querySelector('[role="menuitem"]').click();
+    const dialog = root.querySelector(".ct-create-dialog");
+    assert.equal(dialog.hidden, false);
+    root.querySelector(".ct-create-cancel").click();
+    await new Promise(setImmediate);
+    assert.equal(document.activeElement, first);
+    assert.deepEqual(requests, []);
+
+    const event = new window.MouseEvent("contextmenu", {button: 2, bubbles: true, cancelable: true, clientX: 200, clientY: 100});
+    second.closest(".ct-card").querySelector(".ct-card-main").dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(menu.hidden, false);
+    assert.equal(second.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(opened, []);
+    menu.querySelector('[role="menuitem"]').click();
+    const title = root.querySelector(".ct-create-dialog-input");
+    assert.equal(document.activeElement, title);
+    title.value = "???";
+    root.querySelector(".ct-create-confirm").click();
+    await new Promise(setImmediate);
+    assert.deepEqual(requests, [{notebook: "box", path: "/????/???", parentID: "leaf"}]);
+    assert.equal(store.selection.id, "leaf");
+    assert.deepEqual(opened, ["new-child"]);
+});
+
 test("card modification dates show padded local hours and minutes", async t => {
     const year = new Date().getFullYear();
     const sameYear = new Date(year, 10, 21, 0, 5, 48);
@@ -132,6 +181,81 @@ test("card modification dates show padded local hours and minutes", async t => {
     assert.equal(date("old").textContent, `${year - 1}/11/21 17:09`);
     assert.equal(date("old").dateTime, previousYear.toISOString());
     assert.equal(date("missing").textContent, "");
+});
+
+test("the desktop timeline groups cards by the local update day and preserves the previous sort and filter", async t => {
+    const timed = (id, title, date) => ({...doc(id, `/${id}.sy`, title), mtime: date / 1000});
+    const year = new Date().getFullYear();
+    const entries = [
+        timed("older", "A 笔记", new Date(year - 1, 11, 31, 23, 59)),
+        timed("second", "B 笔记", new Date(year, 0, 1, 0, 1)),
+        timed("later", "C 笔记", new Date(year, 0, 1, 23, 59)),
+        timed("other", "另一篇", new Date(year, 0, 2, 0, 1)),
+        timed("invalid", "D 笔记", Infinity),
+    ];
+    const {store, root} = mount(t, {"/": entries}, "tab", {sort: "title"});
+    await store.start();
+    root.querySelector(".ct-search-toggle").click();
+    const filter = root.querySelector(".ct-search-input");
+    filter.value = "笔记";
+    filter.dispatchEvent(new window.Event("input"));
+    const ids = (container = root) => [...container.querySelectorAll(".ct-card")].map(card => card.dataset.docId);
+    assert.deepEqual(ids(), ["older", "second", "later", "invalid"]);
+
+    const choose = layout => {
+        root.querySelector(".ct-more-toggle").click();
+        const option = root.querySelector(`[data-layout="${layout}"]`);
+        assert.equal(option.hidden, false);
+        option.click();
+    };
+    choose("timeline");
+    const groups = [...root.querySelectorAll(".ct-timeline-group")];
+    assert.deepEqual(groups.map(group => ids(group)), [["later", "second"], ["older"], ["invalid"]]);
+    assert.equal(groups[0].querySelector(".ct-timeline-stamp").dateTime, `${year}-01-01`);
+    assert.equal(groups[1].querySelector(".ct-timeline-year").textContent, String(year - 1));
+    assert.equal(groups[2].getAttribute("aria-label"), "日期未知");
+    assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
+    assert.equal(root.querySelector(".ct-timeline-sort").textContent, "最近更新");
+    assert.equal(store.settings().wideCardLayout, "timeline");
+    assert.equal(store.sort, "title");
+    assert.equal(root.querySelector(".ct-tree-pane").hidden, false);
+
+    choose("grid");
+    assert.equal(root.querySelector(".ct-timeline-group"), null);
+    assert.equal(root.querySelector(".ct-sort-trigger").hidden, false);
+    assert.deepEqual(ids(), ["older", "second", "later", "invalid"]);
+    assert.equal(filter.value, "笔记");
+    assert.equal(store.selection.path, "/");
+});
+
+test("a restored timeline groups across pagination and locates a leaf by its timeline order", async t => {
+    const date = new Date(2026, 10, 23, 12, 0) / 1000;
+    const entries = Array.from({length: 45}, (_, index) => ({...doc(`doc-${index}`, `/doc-${index}.sy`, `笔记 ${index}`), mtime: date + index}));
+    const {view, store, root} = mount(t, {"/": entries}, "dock", {timeline: true, mobileLayout: "masonry"});
+    const size = width => view.layoutObserver.callback([{contentRect: {width}}]);
+    size(360);
+    await store.start();
+    const timeline = root.querySelector('[data-layout="timeline"]');
+    assert.equal(root.dataset.layout, "timeline");
+    assert.equal(timeline.getAttribute("aria-pressed"), "true");
+    assert.equal(root.querySelectorAll(".ct-card").length, 40);
+    assert.equal(root.querySelector('[data-doc-id="doc-0"]'), null);
+
+    root.querySelector(".ct-tree-toggle").click();
+    root.querySelector('[data-tree-key="box:/doc-0.sy"] .ct-tree-text').click();
+    await new Promise(setImmediate);
+    assert.equal(root.querySelector(".ct-card--target")?.dataset.docId, "doc-0");
+    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 1);
+    assert.equal(root.querySelectorAll(".ct-card").length, 45);
+    const card = root.querySelector(".ct-card");
+    size(700);
+    assert.equal(root.dataset.layout, "timeline");
+    assert.equal(root.querySelector(".ct-card"), card);
+    root.querySelector('[data-layout="grid"]').click();
+    size(360);
+    assert.equal(root.dataset.layout, "timeline");
+    root.querySelector('[data-layout="masonry"]').click();
+    assert.equal(root.dataset.layout, "masonry");
 });
 
 test("clicking a nested leaf selects its parent cards and highlights it without expanding the tree", async t => {
@@ -263,7 +387,7 @@ test("mobile view switches preserve the card nodes, local filter and current bra
     assert.equal(card.querySelector(".ct-card-title").textContent, "星图");
     assert.equal(card.querySelector(".ct-card-main").textContent.includes("打开"), false);
     assert.equal(root.dataset.layout, "masonry");
-    assert.equal(store.settings().mobileLayout, "masonry");
+    assert.equal(store.settings().narrowCardLayout, "masonry");
     store.setFontSize(true, 11);
     assert.equal(root.style.getPropertyValue("--ct-font-size"), "11px");
     assert.equal(store.selection.id, "parent");
@@ -320,7 +444,9 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
     size(561);
     assert.equal(root.style.getPropertyValue("--ct-card-height"), "290px");
     assert.equal(menu.hidden, false);
-    assert.equal(menu.querySelector(".ct-layout-options").hidden, true);
+    assert.equal(menu.querySelector('[data-layout="grid"]').hidden, false);
+    assert.equal(menu.querySelector('[data-layout="masonry"]').hidden, true);
+    assert.equal(menu.querySelector('[data-layout="timeline"]').hidden, false);
     assert.equal(root.hasAttribute("data-compact-layout"), false);
     assert.equal(root.dataset.layout, undefined);
     assert.equal(root.querySelector(".ct-sort").closest(".ct-mobile-options"), menu);
@@ -335,4 +461,74 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
     assert.equal(root.dataset.layout, "masonry");
     assert.equal(masonry.getAttribute("aria-pressed"), "true");
     assert.equal(root.querySelector(".ct-card"), card);
+});
+
+test("a desktop tab closes the tree on entering narrow mode and restores its wide state", async t => {
+    const {view, root} = mount(t, {"/": []}, "tab");
+    const resize = width => view.layoutObserver.callback([{contentRect: {width}}]);
+    const toggle = root.querySelector(".ct-tree-toggle");
+    const tree = root.querySelector(".ct-tree-pane");
+
+    resize(561);
+    assert.equal(tree.hidden, false);
+    resize(560);
+    assert.equal(tree.hidden, true);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.click();
+    resize(500);
+    assert.equal(tree.hidden, false);
+    toggle.click();
+    resize(0);
+    assert.equal(tree.hidden, true);
+    resize(561);
+    assert.equal(tree.hidden, false);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+
+    toggle.click();
+    resize(560);
+    toggle.click();
+    resize(561);
+    assert.equal(tree.hidden, true);
+});
+
+test("a desktop tab restores the view chosen for each width", async t => {
+    const entries = [doc("first", "/first.sy", "First"), doc("second", "/second.sy", "Second")];
+    const {view, store, root} = mount(t, {"/": entries}, "tab");
+    const resize = width => view.layoutObserver.callback([{contentRect: {width}}]);
+    const option = layout => root.querySelector(`.ct-layout-options [data-layout="${layout}"]`);
+    const select = layout => {
+        root.querySelector(".ct-more-toggle").click();
+        assert.equal(option(layout).hidden, false);
+        option(layout).click();
+    };
+    await store.start();
+    select("timeline");
+    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 1);
+    root.querySelector(".ct-search-toggle").click();
+    const filter = root.querySelector(".ct-search-input");
+    filter.value = "First";
+    filter.dispatchEvent(new window.Event("input"));
+
+    resize(560);
+    assert.equal(option("grid").hidden, true);
+    assert.equal(option("list").getAttribute("aria-pressed"), "true");
+    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 0);
+    assert.equal(root.querySelector(".ct-sort-trigger").hidden, false);
+    select("masonry");
+    assert.equal(root.hasAttribute("data-compact-cards"), true);
+
+    resize(561);
+    assert.equal(option("masonry").hidden, true);
+    assert.equal(option("timeline").getAttribute("aria-pressed"), "true");
+    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 1);
+    assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
+    assert.equal(filter.value, "First");
+    assert.equal(root.querySelectorAll(".ct-card").length, 1);
+
+    resize(560);
+    resize(0);
+    assert.equal(option("masonry").getAttribute("aria-pressed"), "true");
+    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 0);
+    assert.equal(store.settings().wideCardLayout, "timeline");
+    assert.equal(store.settings().narrowCardLayout, "masonry");
 });

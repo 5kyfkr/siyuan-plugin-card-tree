@@ -23,6 +23,7 @@ export default class CardTreePlugin extends Plugin {
         this.writeQueue = Promise.resolve();
         this.frontend = getFrontend();
         this.mobile = ["mobile", "browser-mobile"].includes(this.frontend);
+        this.usesWorkspaceTab = !this.mobile && this.frontend !== "desktop-window";
         let settings = {};
         try { settings = await this.loadData(SETTINGS_FILE) || {}; }
         catch (error) { console.warn("[card-tree] Settings could not be loaded", error); }
@@ -126,11 +127,10 @@ export default class CardTreePlugin extends Plugin {
             });
         }
         const plugin = this;
-        if (!this.mobile && this.frontend !== "desktop-window") {
+        if (this.usesWorkspaceTab) {
             this.addTab({
                 type: TAB_TYPE,
-                init() { plugin.mount(this.element, "tab"); },
-                destroy() { plugin.unmount(this.element); },
+                init() { plugin.mountWorkspaceTab(this); },
             });
         }
         this.addDock({
@@ -174,6 +174,27 @@ export default class CardTreePlugin extends Plugin {
         document.addEventListener("click", this.onNativeClick, true);
     }
 
+    onLayoutReady() {
+        if (this.disposed || !this.usesWorkspaceTab) return;
+        for (const tab of this.getOpenedTab()[TAB_TYPE] || []) this.mountWorkspaceTab(tab);
+
+        // An active tab may have been restored before its factory was registered.
+        const header = document.querySelector('.layout__wnd--active .layout-tab-bar [data-type="tab-header"].item--focus[data-initdata]');
+        if (!header) return;
+        let saved;
+        try { saved = JSON.parse(header.dataset.initdata); }
+        catch { return; }
+        if (saved?.instance === "Custom" && saved.customModelType === this.name + TAB_TYPE) header.click();
+    }
+
+    mountWorkspaceTab(tab) {
+        const root = tab?.element;
+        if (!root || this.disposed || this.views.has(root)) return;
+        this.mount(root, "tab");
+        // A retained model still points to the old plugin's cleanup callback.
+        tab.destroy = () => this.unmount(root);
+    }
+
     mount(root, host) {
         if (!root || this.disposed || this.views.has(root)) return;
         const view = new CardTreeView(root, this.store, {
@@ -192,7 +213,7 @@ export default class CardTreePlugin extends Plugin {
 
     openWorkspace() {
         if (this.disposed) return;
-        if (this.mobile || this.frontend === "desktop-window") {
+        if (!this.usesWorkspaceTab) {
             if (this.workspaceDialog) return;
             const dialog = new Dialog({
                 title: "卡片文档树",
@@ -213,6 +234,7 @@ export default class CardTreePlugin extends Plugin {
         openTab({
             app: this.app,
             custom: {id: this.name + TAB_TYPE, title: "卡片文档树", icon: "iconFiles"},
+            afterOpen: tab => this.mountWorkspaceTab(tab),
         });
     }
 

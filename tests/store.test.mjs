@@ -57,6 +57,22 @@ test("card height is persisted and clamped to the supported range", () => {
     assert.equal(new CardTreeStore(fakeAPI(), saved.at(-1)).cardHeight, 100);
 });
 
+test("card views save independently and migrate the old shared timeline preference", () => {
+    const api = fakeAPI();
+    const saved = [];
+    const store = new CardTreeStore(api, {timeline: true, mobileLayout: "masonry"}, data => saved.push(data));
+    assert.equal(store.wideCardLayout, "timeline");
+    assert.equal(store.narrowCardLayout, "timeline");
+    assert.equal(new CardTreeStore(api, {mobileLayout: "masonry"}).narrowCardLayout, "masonry");
+
+    store.setCardLayout("grid");
+    assert.equal(saved.at(-1).narrowCardLayout, "timeline");
+    store.setCardLayout("masonry", true);
+    const restored = new CardTreeStore(api, saved.at(-1));
+    assert.equal(restored.wideCardLayout, "grid");
+    assert.equal(restored.narrowCardLayout, "masonry");
+});
+
 test("creating a child document refreshes its parent branch", async () => {
     const api = fakeAPI();
     api.created = [];

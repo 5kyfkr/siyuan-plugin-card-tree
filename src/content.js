@@ -19,6 +19,11 @@ export function extractPreview(html, Parser = globalThis.DOMParser) {
     return {excerpt: text.length > excerpt.length ? excerpt + "…" : excerpt, image};
 }
 
+export function documentUpdateTime(doc) {
+    const time = new Date(Number(doc.mtime) * 1000).getTime();
+    return Number.isFinite(time) && time !== 0 ? time : null;
+}
+
 export function localAssetURL(value) {
     if (!value) return "";
     const path = value.replace(/^\//, "").split(/[?#]/)[0];

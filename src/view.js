@@ -1,8 +1,9 @@
-import {documentKey, parentPath} from "./content.js";
+import {documentKey, documentUpdateTime, parentPath} from "./content.js";
 import {overlayScrollbar} from "./scrollbar.js";
 
 const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 let nextSortMenuId = 0;
+const timelineWeekday = new Intl.DateTimeFormat("zh-CN", {weekday: "short"});
 
 function element(tag, className, text) {
     const node = document.createElement(tag);
@@ -107,16 +108,19 @@ export class CardTreeView {
                                 <span class="ct-sort-value"></span>
                                 <svg aria-hidden="true"><use href="#iconRight"></use></svg>
                             </button>
+                            <div class="ct-mobile-option ct-timeline-sort" hidden>最近更新</div>
                             <div class="ct-sort-menu" role="listbox" aria-label="排序选项" hidden>
                                 <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="tree">文档树顺序</button>
                                 <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="updated">最近更新</button>
                                 <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="title">标题排序</button>
                             </div>
                         </div>
-                        <div class="ct-layout-options" hidden>
+                        <div class="ct-layout-options">
                             <div class="ct-mobile-option-heading">视图</div>
-                            <button type="button" data-layout="list" class="ct-mobile-option">单列卡片</button>
-                            <button type="button" data-layout="masonry" class="ct-mobile-option">双列瀑布</button>
+                            <button type="button" data-layout="grid" class="ct-mobile-option">卡片网格</button>
+                            <button type="button" data-layout="list" class="ct-mobile-option" hidden>单列卡片</button>
+                            <button type="button" data-layout="masonry" class="ct-mobile-option" hidden>双列瀑布</button>
+                            <button type="button" data-layout="timeline" class="ct-mobile-option">时间轴</button>
                         </div>
                         <button type="button" class="ct-mobile-option ct-open-current" hidden>打开当前笔记</button>
                         <button type="button" class="ct-mobile-option ct-refresh">刷新文档和摘要</button>
@@ -151,6 +155,7 @@ export class CardTreeView {
         this.sort = root.querySelector(".ct-sort");
         this.sortTrigger = this.sort.querySelector(".ct-sort-trigger");
         this.sortValue = this.sort.querySelector(".ct-sort-value");
+        this.timelineSort = this.sort.querySelector(".ct-timeline-sort");
         this.sortMenu = this.sort.querySelector(".ct-sort-menu");
         this.sortOptions = Array.from(this.sortMenu.querySelectorAll("[data-sort]"));
         this.sortMenu.id = `ct-sort-menu-${++nextSortMenuId}`;
@@ -160,6 +165,7 @@ export class CardTreeView {
         this.expandWorkspace.hidden = !this.dock;
         this.setupToolbar();
         this.contextMenu = root.querySelector(".ct-context-menu");
+        this.scroller.addEventListener("scroll", () => this.hideContextMenu());
         this.createDialog = root.querySelector(".ct-create-dialog");
         this.createInput = root.querySelector(".ct-create-dialog-input");
         this.createResolve = null;
@@ -171,8 +177,9 @@ export class CardTreeView {
         this.contextMenu.addEventListener("click", event => {
             const action = event.target.closest("[data-menu-action]")?.dataset.menuAction;
             const doc = this.contextMenuDoc;
+            const trigger = this.contextMenuTrigger;
             this.hideContextMenu();
-            if (action === "create-child" && doc) this.run(() => this.createChild(doc));
+            if (action === "create-child" && doc) this.run(() => this.createChild(doc, trigger));
         });
         this.onDocumentClick = event => {
             // SiYuan checks the target's current ancestors at window to detect outside clicks.
@@ -190,7 +197,7 @@ export class CardTreeView {
         };
         this.onDocumentKeydown = event => {
             if (event.key === "Escape") {
-                this.hideContextMenu();
+                this.hideContextMenu(this.contextMenu.contains(event.target));
                 if (!this.mobileOptionsPanel.hidden && this.mobileOptions.contains(event.target)) {
                     if (!this.sortMenu.hidden) this.setSortOpen(false, true);
                     else this.setMoreOpen(false, true);
@@ -236,7 +243,10 @@ export class CardTreeView {
             const focusMobileTitle = change.selection && this.compactLayout &&
                 (active === this.up || active?.closest(".ct-main, .ct-tree-pane")?.closest(".ct-workspace") === this.root);
             if (change.settings) { this.applyAppearance(); return; }
-            if (change.mobileLayout) { this.applyMobileLayout(); return; }
+            if (change.cardLayout) {
+                this.updateCardLayout();
+                return;
+            }
             if (change.preview) this.updatePreview(change.preview);
             else if (change.tree) { this.renderTree(); this.renderStatus(); }
             else {
@@ -255,28 +265,40 @@ export class CardTreeView {
                 if (focusMobileTitle) this.mobileTitle.focus({preventScroll: true});
             }
         });
-        this.updateTreeVisibility();
-        this.updateLayout(root.getBoundingClientRect().width);
+        this.updateLayout(root.getBoundingClientRect().width, true);
         this.layoutObserver = new ResizeObserver(entries => this.updateLayout(entries[0].contentRect.width));
         this.layoutObserver.observe(root);
         this.render();
     }
 
-    updateLayout(width) {
-        // A hidden dock can report zero width. Keep its last visible layout.
+    updateLayout(width, initial = false) {
+        // A hidden workspace can report zero width. Keep its last visible layout.
+        const wasNarrow = this.narrowView;
         if (width > 0) this.compact = width <= COMPACT_WIDTH;
+        const narrowChanged = wasNarrow !== this.narrowView;
+        const tabWidthChanged = narrowChanged && !this.mobile && this.root.dataset.host === "tab";
+        if (tabWidthChanged) {
+            if (this.narrowView) this.wideTreeVisible = this.treeVisible;
+            this.treeVisible = !this.narrowView && this.wideTreeVisible;
+        }
         const compactLayout = this.mobile || (this.dock && this.compact);
-        if (compactLayout === this.compactLayout) return;
-        this.compactLayout = compactLayout;
-        this.root.toggleAttribute("data-compact-layout", compactLayout);
-        this.applyAppearance();
-        this.mobileTitle.hidden = !compactLayout;
-        this.layoutOptions.hidden = !compactLayout;
-        this.breadcrumb.hidden = compactLayout;
-        this.renderContext();
-        this.updateTreeVisibility();
-        this.applyMobileLayout();
+        const compactLayoutChanged = compactLayout !== this.compactLayout;
+        if (initial || compactLayoutChanged) {
+            this.compactLayout = compactLayout;
+            this.root.toggleAttribute("data-compact-layout", compactLayout);
+            this.applyAppearance();
+            this.mobileTitle.hidden = !compactLayout;
+            this.breadcrumb.hidden = compactLayout;
+            this.renderContext();
+        }
+        if (initial || compactLayoutChanged || tabWidthChanged) this.updateTreeVisibility();
+        if (initial) this.applyCardLayout();
+        else if (narrowChanged) this.updateCardLayout();
     }
+
+    get narrowView() { return this.mobile || this.compact; }
+
+    get cardLayout() { return this.narrowView ? this.store.narrowCardLayout : this.store.wideCardLayout; }
 
     applyAppearance() {
         const fontSize = this.mobile ? this.store.mobileFontSize : this.store.desktopFontSize;
@@ -291,14 +313,13 @@ export class CardTreeView {
         const toolbar = this.root.querySelector(".ct-toolbar");
         this.mobileTitle = toolbar.querySelector(".ct-mobile-title");
         this.up = toolbar.querySelector(".ct-up");
-        this.layoutOptions = toolbar.querySelector(".ct-layout-options");
         this.searchToggle = toolbar.querySelector(".ct-search-toggle");
         this.mobileOptions = toolbar.querySelector(".ct-mobile-options");
         this.mobileOptionsPanel = toolbar.querySelector(".ct-mobile-options-panel");
         this.moreToggle = toolbar.querySelector(".ct-more-toggle");
         this.moreToggle.addEventListener("click", () => this.setMoreOpen(this.mobileOptionsPanel.hidden));
         this.openCurrent = toolbar.querySelector(".ct-open-current");
-        this.mobileChoices = toolbar.querySelectorAll("[data-layout]");
+        this.layoutChoices = toolbar.querySelectorAll(".ct-layout-options [data-layout]");
         if (this.actions.settings) {
             const settings = button("插件设置", "ct-mobile-option");
             settings.addEventListener("click", () => {
@@ -314,9 +335,9 @@ export class CardTreeView {
             const id = this.store.selection?.id;
             if (id) this.actions.open(id);
         });
-        this.mobileChoices.forEach(choice => choice.addEventListener("click", () => {
-            this.store.setMobileLayout(choice.dataset.layout);
-            if (this.treeVisible) {
+        this.layoutChoices.forEach(choice => choice.addEventListener("click", () => {
+            this.store.setCardLayout(choice.dataset.layout, this.narrowView);
+            if (this.narrowView && this.treeVisible) {
                 this.treeVisible = false;
                 this.updateTreeVisibility();
             }
@@ -380,15 +401,26 @@ export class CardTreeView {
         if (restoreFocus) this.moreToggle.focus();
     }
 
-    applyMobileLayout() {
-        if (!this.compactLayout) {
-            delete this.root.dataset.layout;
-            this.masonryObserver?.disconnect();
-            return;
+    updateCardLayout() {
+        const wasTimeline = this.root.dataset.layout === "timeline";
+        this.applyCardLayout();
+        if (wasTimeline !== (this.cardLayout === "timeline")) this.renderCards();
+    }
+
+    applyCardLayout() {
+        const layout = this.cardLayout;
+        const timeline = layout === "timeline";
+        this.root.toggleAttribute("data-compact-cards", this.compactLayout || layout === "list" || layout === "masonry");
+        if (layout === "grid") delete this.root.dataset.layout;
+        else this.root.dataset.layout = layout;
+        for (const choice of this.layoutChoices) {
+            const mode = choice.dataset.layout;
+            choice.hidden = mode !== "timeline" && (mode === "grid" ? this.narrowView : !this.narrowView);
+            choice.setAttribute("aria-pressed", String(mode === layout));
         }
-        const layout = this.store.mobileLayout;
-        this.root.dataset.layout = layout;
-        this.mobileChoices.forEach(choice => choice.setAttribute("aria-pressed", String(choice.dataset.layout === layout)));
+        this.sortTrigger.hidden = timeline;
+        this.timelineSort.hidden = !timeline;
+        if (timeline) this.setSortOpen(false);
         if (layout !== "masonry") {
             this.masonryObserver?.disconnect();
             return;
@@ -421,11 +453,19 @@ export class CardTreeView {
         else this.up.hidden = true;
     }
 
-    showContextMenu(doc, event) {
+    showContextMenu(doc, event, trigger) {
         if (!doc?.id) return;
         event.preventDefault();
         event.stopPropagation();
+        if (trigger && this.contextMenuTrigger === trigger && event.type === "click") {
+            this.hideContextMenu(true);
+            return;
+        }
+        this.hideContextMenu();
+        this.setMoreOpen(false);
         this.contextMenuDoc = doc;
+        this.contextMenuTrigger = trigger;
+        trigger?.setAttribute("aria-expanded", "true");
         this.contextMenu.replaceChildren();
         const create = element("button", "ct-context-menu-item", "新建子笔记");
         create.type = "button";
@@ -436,20 +476,35 @@ export class CardTreeView {
         const bounds = this.root.getBoundingClientRect();
         const menuWidth = this.contextMenu.offsetWidth || 132;
         const menuHeight = this.contextMenu.offsetHeight || 36;
-        this.contextMenu.style.left = `${Math.max(4, Math.min(event.clientX - bounds.left, bounds.width - menuWidth - 4))}px`;
-        this.contextMenu.style.top = `${Math.max(4, Math.min(event.clientY - bounds.top, bounds.height - menuHeight - 4))}px`;
-        create.focus();
+        let x = event.clientX;
+        let y = event.clientY;
+        if (trigger && (event.type === "click" || (!x && !y))) {
+            const anchor = trigger.getBoundingClientRect();
+            x = anchor.right - menuWidth;
+            y = anchor.bottom + 4;
+            if (y + menuHeight > bounds.bottom - 4) y = anchor.top - menuHeight - 4;
+        }
+        this.contextMenu.style.left = `${Math.max(4, Math.min(x - bounds.left, bounds.width - menuWidth - 4))}px`;
+        this.contextMenu.style.top = `${Math.max(4, Math.min(y - bounds.top, bounds.height - menuHeight - 4))}px`;
+        create.focus({preventScroll: true});
     }
 
-    hideContextMenu() {
+    hideContextMenu(restoreFocus = false) {
         if (!this.contextMenu || this.contextMenu.hidden) return;
+        const trigger = this.contextMenuTrigger;
         this.contextMenu.hidden = true;
         this.contextMenuDoc = null;
+        this.contextMenuTrigger = null;
+        trigger?.setAttribute("aria-expanded", "false");
+        if (restoreFocus) trigger?.focus({preventScroll: true});
     }
 
-    async createChild(doc) {
+    async createChild(doc, trigger) {
         const title = await this.openCreateDialog();
-        if (title === null) return;
+        if (title === null) {
+            trigger?.focus({preventScroll: true});
+            return;
+        }
         const created = await this.store.createChild(doc, title);
         await this.store.select(this.store.documentSelection(doc));
         this.renderTree();
@@ -505,7 +560,7 @@ export class CardTreeView {
     }
 
     focusCard(doc) {
-        const index = this.store.visibleCards(this.query).findIndex(item => item.id === doc.id);
+        const index = this.visibleCards().findIndex(item => item.id === doc.id);
         if (index < 0) return;
         if (index >= this.limit) {
             this.limit = Math.ceil((index + 1) / 40) * 40;
@@ -662,7 +717,12 @@ export class CardTreeView {
         badge.title = label;
     }
 
+    visibleCards() {
+        return this.store.visibleCards(this.query, this.cardLayout === "timeline" ? "updated" : this.store.sort);
+    }
+
     renderCards() {
+        this.hideContextMenu();
         this.observer?.disconnect();
         this.masonryObserver?.disconnect();
         this.cardNodes.clear();
@@ -687,7 +747,7 @@ export class CardTreeView {
             this.grid.append(empty);
             return;
         }
-        const docs = this.store.visibleCards(this.query);
+        const docs = this.visibleCards();
         if (!docs.length) {
             const headline = this.query ? "没有匹配的标题" : !this.store.notebooks.length ? "没有已打开的笔记本" : "还没有子笔记";
             const detail = this.query ? "试试其他关键词，筛选仅匹配本层标题。" : !this.store.notebooks.length ? "在思源中打开或解锁笔记本后，点击刷新。" : this.store.selection?.id ? "此处展示当前笔记的直接子文档。可以打开当前笔记查看正文。" : "此处展示笔记本下的一级文档。在思源中创建文档后，点击刷新。";
@@ -704,9 +764,12 @@ export class CardTreeView {
                 });
             }, {root: this.scroller, rootMargin: "180px"});
         }
+        const groups = this.cardLayout === "timeline" ? new Map() : null;
+        const currentYear = new Date().getFullYear();
         docs.slice(0, this.limit).forEach(doc => {
             const node = this.card(doc);
-            this.grid.append(node);
+            const parent = groups ? this.timelineGroup(groups, documentUpdateTime(doc), currentYear) : this.grid;
+            parent.append(node);
             if (this.root.dataset.layout === "masonry") this.masonryObserver.observe(node);
             if (this.observer) this.observer.observe(node);
             else this.store.hydrate(doc);
@@ -716,6 +779,40 @@ export class CardTreeView {
             load.addEventListener("click", () => { this.limit += 40; this.renderCards(); });
             more.append(load);
         }
+    }
+
+    timelineGroup(groups, time, currentYear) {
+        const date = time === null ? null : new Date(time);
+        const year = date?.getFullYear();
+        const month = date ? date.getMonth() + 1 : 0;
+        const day = date?.getDate();
+        const key = date
+            ? `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
+            : "undated";
+        if (groups.has(key)) return groups.get(key);
+
+        const group = element("section", "ct-timeline-group");
+        const label = element("div", "ct-timeline-date");
+        if (date) {
+            const weekday = timelineWeekday.format(date);
+            const stamp = element("time", "ct-timeline-stamp");
+            stamp.dateTime = key;
+            const detail = element("span", "ct-timeline-detail");
+            detail.append(element("span", "", `${month}月`), element("span", "ct-timeline-divider", "/"), element("span", "", weekday));
+            stamp.append(element("span", "ct-timeline-day", day), detail);
+            if (year !== currentYear) stamp.append(element("span", "ct-timeline-year", year));
+            label.append(stamp);
+            group.setAttribute("aria-label", `${year}年${month}月${day}日，${weekday}`);
+        } else {
+            label.textContent = "日期未知";
+            group.setAttribute("aria-label", "日期未知");
+        }
+        label.setAttribute("aria-hidden", "true");
+        const cards = element("div", "ct-timeline-cards");
+        group.append(label, cards);
+        this.grid.append(group);
+        groups.set(key, cards);
+        return cards;
     }
 
     empty(headline, detail) {
@@ -742,23 +839,30 @@ export class CardTreeView {
         main.addEventListener("click", () => this.actions.open(doc.id));
         const footer = element("footer", "ct-card-footer");
         const date = element("time", "ct-card-date");
-        if (doc.mtime) {
-            const value = new Date(doc.mtime * 1000);
-            if (!Number.isNaN(value.valueOf())) {
-                date.dateTime = value.toISOString();
-                const day = value.getFullYear() === new Date().getFullYear()
-                    ? value.toLocaleDateString("zh-CN", {month: "short", day: "numeric"})
-                    : `${value.getFullYear()}/${value.getMonth() + 1}/${value.getDate()}`;
-                const hour = String(value.getHours()).padStart(2, "0");
-                const minute = String(value.getMinutes()).padStart(2, "0");
-                date.append(
-                    element("span", "ct-card-date-label", day),
-                    element("span", "ct-card-clock", ` ${hour}:${minute}`),
-                );
-                date.title = "更新于 " + value.toLocaleString("zh-CN");
-            }
+        const updateTime = documentUpdateTime(doc);
+        if (updateTime !== null) {
+            const value = new Date(updateTime);
+            date.dateTime = value.toISOString();
+            const day = value.getFullYear() === new Date().getFullYear()
+                ? value.toLocaleDateString("zh-CN", {month: "short", day: "numeric"})
+                : `${value.getFullYear()}/${value.getMonth() + 1}/${value.getDate()}`;
+            const hour = String(value.getHours()).padStart(2, "0");
+            const minute = String(value.getMinutes()).padStart(2, "0");
+            date.append(
+                element("span", "ct-card-date-label", day),
+                element("span", "ct-card-clock", ` ${hour}:${minute}`),
+            );
+            date.title = "更新于 " + value.toLocaleString("zh-CN");
         }
         footer.append(date);
+        const menu = button(`更多操作：${doc.title}`, "ct-button ct-card-menu");
+        menu.textContent = "";
+        menu.disabled = !doc.id;
+        menu.setAttribute("aria-haspopup", "menu");
+        menu.setAttribute("aria-expanded", "false");
+        menu.addEventListener("click", event => this.showContextMenu(doc, event, menu));
+        if (!this.mobile) article.addEventListener("contextmenu", event => this.showContextMenu(doc, event, menu));
+        footer.append(menu);
         if (doc.subFileCount > 0) {
             const children = button(`${doc.subFileCount} 篇子笔记`, "ct-card-children");
             const label = element("span", "", `${doc.subFileCount} 篇`);
@@ -816,6 +920,7 @@ export class CardTreeView {
         this.root.classList.remove("ct-workspace");
         this.root.removeAttribute("data-short-cards");
         this.root.removeAttribute("data-compact-layout");
+        this.root.removeAttribute("data-compact-cards");
         delete this.root.dataset.host;
         delete this.root.dataset.treeVisible;
         delete this.root.dataset.layout;

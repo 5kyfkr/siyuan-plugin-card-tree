@@ -6,9 +6,8 @@ import {JSDOM} from "jsdom";
 
 const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: false, format: "cjs", external: ["siyuan"]});
 
-async function pluginFor(frontend, settings = {}) {
-    const dom = new JSDOM("<!doctype html><body></body>");
-    const calls = {docks: [], tabs: [], documents: [], dialogs: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>")) {
+    const calls = {docks: [], tabs: [], documents: [], dialogs: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     class EventBus {
         listeners = new Map();
         on(type, callback) {
@@ -45,7 +44,10 @@ async function pluginFor(frontend, settings = {}) {
             addItem(item) { this.items.push(item); }
         },
         getFrontend: () => frontend,
-        openTab: options => calls.documents.push({host: "desktop", id: options.doc?.id, position: options.position}),
+        openTab: options => {
+            if (options.custom) calls.workspaces.push(options);
+            else calls.documents.push({host: "desktop", id: options.doc?.id, position: options.position});
+        },
         openMobileFileById: (app, id) => calls.documents.push({host: "mobile", id}),
         showMessage() {},
     };
@@ -101,7 +103,9 @@ test("docks use the frontend layout and update their own font size immediately",
         assert.equal(element.hasAttribute("data-compact-layout"), mobile);
         const menu = element.querySelector(".ct-mobile-options");
         assert.equal(menu.hidden, false);
-        assert.equal(menu.querySelector(".ct-layout-options").hidden, !mobile);
+        assert.equal(menu.querySelector('[data-layout="timeline"]').hidden, false);
+        assert.equal(menu.querySelector('[data-layout="grid"]').hidden, mobile);
+        assert.equal(menu.querySelector('[data-layout="list"]').hidden, !mobile);
         if (mobile) {
             menu.querySelector(".ct-more-toggle").click();
             const settings = [...menu.querySelectorAll("button")].find(button => button.textContent === "插件设置");
@@ -160,6 +164,84 @@ test("desktop and compact card heights save independently from settings", async 
     const mobileElement = restored.dom.window.document.createElement("div");
     restored.calls.docks[0].init.call({element: mobileElement});
     assert.equal(mobileElement.style.getPropertyValue("--ct-card-height"), "140px");
+});
+
+test("a reloaded plugin remounts retained workspace tabs after its dock is already open", async t => {
+    const initial = await pluginFor("desktop", {desktopFontSize: 12});
+    const {dom} = initial;
+    const root = () => dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    const tabs = [{element: root()}, {element: root()}];
+    for (const tab of tabs) initial.calls.tabs[0].init.call(tab);
+    await initial.plugin.onunload();
+    for (const tab of tabs) assert.equal(tab.element.childElementCount, 0);
+
+    const {plugin, calls} = await pluginFor("desktop", {desktopFontSize: 15}, dom);
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const dock = root();
+    calls.docks[0].init.call({element: dock});
+    plugin.getOpenedTab = () => ({"card-workspace": tabs});
+    plugin.onLayoutReady();
+    plugin.onLayoutReady();
+    assert.deepEqual(calls.mounts, ["dock", "tab", "tab"]);
+    for (const tab of tabs) {
+        assert.ok(tab.element.querySelector(".ct-toolbar"));
+        assert.equal(tab.element.style.getPropertyValue("--ct-font-size"), "15px");
+    }
+    tabs[0].destroy();
+    assert.equal(plugin.views.has(tabs[0].element), false);
+    assert.equal(tabs[0].element.childElementCount, 0);
+    assert.deepEqual(calls.unmounts, [tabs[0].element]);
+    assert.ok(tabs[1].element.querySelector(".ct-toolbar"));
+    assert.ok(dock.querySelector(".ct-toolbar"));
+});
+
+test("layout readiness retries only the active saved workspace tab before its model exists", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.name = "siyuan-plugin-card-tree";
+    plugin.getOpenedTab = () => ({});
+    const {document} = dom.window;
+    document.body.innerHTML = `
+        <section class="layout__wnd--active"><ul class="layout-tab-bar">
+            <li class="item--focus" data-type="tab-header" data-id="active"></li>
+        </ul></section>
+        <section><ul class="layout-tab-bar">
+            <li class="item--focus" data-type="tab-header" data-id="background"></li>
+        </ul></section>`;
+    const [active, background] = document.querySelectorAll("li");
+    const savedTab = {instance: "Custom", customModelType: plugin.name + "card-workspace"};
+    background.dataset.initdata = JSON.stringify(savedTab);
+    let backgroundClicks = 0;
+    background.addEventListener("click", () => backgroundClicks++);
+    let activeClicks = 0;
+    const opened = {element: document.body.appendChild(document.createElement("div"))};
+    active.addEventListener("click", () => {
+        activeClicks++;
+        calls.tabs[0].init.call(opened);
+        active.removeAttribute("data-initdata");
+    });
+    active.dataset.initdata = JSON.stringify({...savedTab, customModelType: "another-plugin"});
+    plugin.onLayoutReady();
+    assert.equal(activeClicks, 0);
+    active.dataset.initdata = JSON.stringify(savedTab);
+    plugin.onLayoutReady();
+    assert.equal(activeClicks, 1);
+    assert.equal(backgroundClicks, 0);
+    assert.ok(opened.element.querySelector(".ct-toolbar"));
+});
+
+test("opening an existing workspace from the dock repairs a missing view", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const tab = {element: dom.window.document.createElement("div")};
+    plugin.openWorkspace();
+    calls.workspaces[0].afterOpen();
+    calls.workspaces[0].afterOpen(tab);
+    assert.ok(tab.element.querySelector(".ct-toolbar"));
+    calls.tabs[0].init.call(tab);
+    assert.deepEqual(calls.mounts, ["tab"]);
+    tab.destroy();
+    assert.equal(plugin.views.has(tab.element), false);
 });
 
 test("desktop workspaces keep opening notes in the right pane", async () => {

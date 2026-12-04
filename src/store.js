@@ -1,4 +1,4 @@
-import {documentKey, extractPreview, parentPath} from "./content.js";
+import {documentKey, documentUpdateTime, extractPreview, parentPath} from "./content.js";
 
 export const DEFAULT_CARD_HEIGHT = 300;
 const DEFAULT_COMPACT_CARD_HEIGHT = 180;
@@ -9,6 +9,8 @@ export const MAX_FONT_SIZE = 18;
 const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
 const DEFAULT_DESKTOP_FONT_SIZE = 13;
 const DEFAULT_MOBILE_FONT_SIZE = 12;
+const WIDE_CARD_LAYOUTS = ["grid", "timeline"];
+const NARROW_CARD_LAYOUTS = ["list", "masonry", "timeline"];
 
 function normalizeBorderColor(value) {
     return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_CARD_BORDER_COLOR;
@@ -50,7 +52,13 @@ export class CardTreeStore {
         this.cardBorderColor = normalizeBorderColor(settings.cardBorderColor);
         this.desktopFontSize = normalizeFontSize(settings.desktopFontSize, DEFAULT_DESKTOP_FONT_SIZE);
         this.mobileFontSize = normalizeFontSize(settings.mobileFontSize, DEFAULT_MOBILE_FONT_SIZE);
-        this.mobileLayout = settings.mobileLayout === "masonry" ? "masonry" : "list";
+        // Older settings applied the timeline to every width.
+        const legacyTimeline = settings.timeline === true;
+        const legacyNarrowLayout = settings.mobileLayout === "masonry" ? "masonry" : "list";
+        this.wideCardLayout = WIDE_CARD_LAYOUTS.includes(settings.wideCardLayout)
+            ? settings.wideCardLayout : legacyTimeline ? "timeline" : "grid";
+        this.narrowCardLayout = NARROW_CARD_LAYOUTS.includes(settings.narrowCardLayout)
+            ? settings.narrowCardLayout : legacyTimeline ? "timeline" : legacyNarrowLayout;
         this.hoverPreviewEnabled = settings.hoverPreviewEnabled !== false;
         this.loading = false;
         this.error = "";
@@ -82,7 +90,8 @@ export class CardTreeStore {
             cardBorderColor: this.cardBorderColor,
             desktopFontSize: this.desktopFontSize,
             mobileFontSize: this.mobileFontSize,
-            mobileLayout: this.mobileLayout,
+            wideCardLayout: this.wideCardLayout,
+            narrowCardLayout: this.narrowCardLayout,
             hoverPreviewEnabled: this.hoverPreviewEnabled,
         };
     }
@@ -302,11 +311,14 @@ export class CardTreeStore {
         this.emit({settings: true});
     }
 
-    setMobileLayout(layout) {
-        if (layout === this.mobileLayout || !["list", "masonry"].includes(layout)) return;
-        this.mobileLayout = layout;
+    setCardLayout(layout, narrow = false) {
+        const choices = narrow ? NARROW_CARD_LAYOUTS : WIDE_CARD_LAYOUTS;
+        if (!choices.includes(layout)) return;
+        const key = narrow ? "narrowCardLayout" : "wideCardLayout";
+        if (this[key] === layout) return;
+        this[key] = layout;
         this.save();
-        this.emit({mobileLayout: true});
+        this.emit({cardLayout: true});
     }
 
     setHoverPreviewEnabled(enabled) {
@@ -314,11 +326,17 @@ export class CardTreeStore {
         this.save();
     }
 
-    visibleCards(query = "") {
+    visibleCards(query = "", sort = this.sort) {
         const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
         const cards = this.cards.filter(doc => terms.every(term => doc.title.toLocaleLowerCase().includes(term)));
-        if (this.sort === "updated") cards.sort((a, b) => b.mtime - a.mtime);
-        if (this.sort === "title") cards.sort((a, b) => a.title.localeCompare(b.title, "zh-CN", {numeric: true}));
+        if (sort === "updated") {
+            cards.sort((a, b) => {
+                const first = documentUpdateTime(a) ?? Number.MIN_SAFE_INTEGER;
+                const second = documentUpdateTime(b) ?? Number.MIN_SAFE_INTEGER;
+                return second - first;
+            });
+        }
+        if (sort === "title") cards.sort((a, b) => a.title.localeCompare(b.title, "zh-CN", {numeric: true}));
         return cards;
     }
 
