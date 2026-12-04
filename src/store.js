@@ -1,13 +1,29 @@
 import {documentKey, extractPreview, parentPath} from "./content.js";
 
 export const DEFAULT_CARD_HEIGHT = 300;
-export const MIN_CARD_HEIGHT = 220;
+const DEFAULT_COMPACT_CARD_HEIGHT = 180;
+export const MIN_CARD_HEIGHT = 100;
 export const MAX_CARD_HEIGHT = 640;
+export const MIN_FONT_SIZE = 11;
+export const MAX_FONT_SIZE = 18;
+const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
+const DEFAULT_DESKTOP_FONT_SIZE = 13;
+const DEFAULT_MOBILE_FONT_SIZE = 12;
 
-export function normalizeCardHeight(value) {
+function normalizeBorderColor(value) {
+    return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_CARD_BORDER_COLOR;
+}
+
+export function normalizeCardHeight(value, fallback = DEFAULT_CARD_HEIGHT) {
     const number = Number(value);
-    if (!Number.isFinite(number)) return DEFAULT_CARD_HEIGHT;
+    if (!Number.isFinite(number)) return fallback;
     return Math.max(MIN_CARD_HEIGHT, Math.min(MAX_CARD_HEIGHT, Math.round(number / 10) * 10));
+}
+
+function normalizeFontSize(value, fallback) {
+    const number = Number(value);
+    if (!Number.isInteger(number) || number < MIN_FONT_SIZE || number > MAX_FONT_SIZE) return fallback;
+    return number;
 }
 
 export class CardTreeStore {
@@ -29,6 +45,12 @@ export class CardTreeStore {
         this.previewEpoch = 0;
         this.sort = ["tree", "updated", "title"].includes(settings.sort) ? settings.sort : "tree";
         this.cardHeight = normalizeCardHeight(settings.cardHeight);
+        this.compactCardHeight = normalizeCardHeight(settings.compactCardHeight, DEFAULT_COMPACT_CARD_HEIGHT);
+        this.cardBorderEnabled = settings.cardBorderEnabled === true;
+        this.cardBorderColor = normalizeBorderColor(settings.cardBorderColor);
+        this.desktopFontSize = normalizeFontSize(settings.desktopFontSize, DEFAULT_DESKTOP_FONT_SIZE);
+        this.mobileFontSize = normalizeFontSize(settings.mobileFontSize, DEFAULT_MOBILE_FONT_SIZE);
+        this.mobileLayout = settings.mobileLayout === "masonry" ? "masonry" : "list";
         this.hoverPreviewEnabled = settings.hoverPreviewEnabled !== false;
         this.loading = false;
         this.error = "";
@@ -55,6 +77,12 @@ export class CardTreeStore {
             expanded: [...this.expanded].slice(-300),
             sort: this.sort,
             cardHeight: this.cardHeight,
+            compactCardHeight: this.compactCardHeight,
+            cardBorderEnabled: this.cardBorderEnabled,
+            cardBorderColor: this.cardBorderColor,
+            desktopFontSize: this.desktopFontSize,
+            mobileFontSize: this.mobileFontSize,
+            mobileLayout: this.mobileLayout,
             hoverPreviewEnabled: this.hoverPreviewEnabled,
         };
     }
@@ -110,7 +138,7 @@ export class CardTreeStore {
         finally { if (this.branchRequests.get(key) === request) this.branchRequests.delete(key); }
     }
 
-    async select(selection) {
+    async select(selection, {refresh = false} = {}) {
         if (this.disposed) return;
         const generation = ++this.generation;
         this.selection = {...selection};
@@ -118,7 +146,7 @@ export class CardTreeStore {
         this.error = "";
         this.loading = true;
         this.save();
-        this.emit({selection: true});
+        this.emit(refresh ? {} : {selection: true});
         try {
             const docs = await this.loadBranch(selection.notebookId, selection.path);
             if (generation !== this.generation || this.disposed) return;
@@ -248,12 +276,37 @@ export class CardTreeStore {
         this.emit({cards: true});
     }
 
-    setCardHeight(value) {
-        const next = normalizeCardHeight(value);
-        if (next === this.cardHeight) return;
-        this.cardHeight = next;
+    setCardHeight(value, compact = false) {
+        const key = compact ? "compactCardHeight" : "cardHeight";
+        const fallback = compact ? DEFAULT_COMPACT_CARD_HEIGHT : DEFAULT_CARD_HEIGHT;
+        const next = normalizeCardHeight(value, fallback);
+        if (next === this[key]) return;
+        this[key] = next;
         this.save();
         this.emit({settings: true});
+    }
+
+    setCardBorder(enabled, color) {
+        this.cardBorderEnabled = Boolean(enabled);
+        this.cardBorderColor = normalizeBorderColor(color);
+        this.save();
+        this.emit({settings: true});
+    }
+
+    setFontSize(mobile, value) {
+        const key = mobile ? "mobileFontSize" : "desktopFontSize";
+        const next = normalizeFontSize(value, this[key]);
+        if (next === this[key]) return;
+        this[key] = next;
+        this.save();
+        this.emit({settings: true});
+    }
+
+    setMobileLayout(layout) {
+        if (layout === this.mobileLayout || !["list", "masonry"].includes(layout)) return;
+        this.mobileLayout = layout;
+        this.save();
+        this.emit({mobileLayout: true});
     }
 
     setHoverPreviewEnabled(enabled) {
@@ -270,19 +323,21 @@ export class CardTreeStore {
     }
 
     async up() {
-        if (!this.selection?.id) return;
-        const path = parentPath(this.selection.path);
+        const selection = this.selection;
+        if (!selection?.id) return;
+        const path = parentPath(selection.path);
         if (path === "/") {
-            const notebook = this.notebooks.find(item => item.id === this.selection.notebookId);
+            const notebook = this.notebooks.find(item => item.id === selection.notebookId);
             if (notebook) await this.select(this.notebookSelection(notebook));
             return;
         }
-        const parent = this.documents.get(documentKey(this.selection.notebookId, path));
+        const parent = this.documents.get(documentKey(selection.notebookId, path));
         if (parent) await this.select(this.documentSelection(parent));
         else {
             // Resolve a restored selection's parent from its sibling list.
-            await this.loadBranch(this.selection.notebookId, parentPath(path));
-            const resolved = this.documents.get(documentKey(this.selection.notebookId, path));
+            await this.loadBranch(selection.notebookId, parentPath(path));
+            if (this.selection !== selection) return;
+            const resolved = this.documents.get(documentKey(selection.notebookId, path));
             if (resolved) await this.select(this.documentSelection(resolved));
         }
     }
@@ -308,7 +363,10 @@ export class CardTreeStore {
             if (signal.aborted || this.disposed) return;
             this.notebooks = notebooks;
             const notebook = notebooks.find(item => item.id === selection?.notebookId) || notebooks[0];
-            if (notebook) await this.select(notebook.id === selection?.notebookId ? selection : this.notebookSelection(notebook));
+            if (notebook) {
+                const sameNotebook = notebook.id === selection?.notebookId;
+                await this.select(sameNotebook ? selection : this.notebookSelection(notebook), {refresh: sameNotebook});
+            }
             else { this.selection = null; this.cards = []; this.loading = false; this.emit(); }
             await this.loadExpanded();
         } catch (error) {

@@ -29,6 +29,11 @@ const api = {
 };
 const root = document.querySelector("#app");
 const store = new CardTreeStore(api);
-const host = new URLSearchParams(location.search).get("host") === "mobile" ? "mobile" : "tab";
-new CardTreeView(root, store, {open(id) { document.title = `已选择：${id}`; }, workspace() {}}, host);
+const mode = new URLSearchParams(location.search).get("host");
+const host = mode === "dock" || mode === "mobile-dock" ? "dock" : mode === "mobile" ? "mobile" : "tab";
+const mobile = mode === "mobile" || mode === "mobile-dock";
+new CardTreeView(root, store, {
+    open(id) { document.title = `已选择：${id}`; },
+    workspace() { location.search = mobile ? "?host=mobile" : ""; },
+}, host, mobile);
 store.start();

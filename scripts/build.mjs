@@ -1,15 +1,16 @@
 import {build} from "esbuild";
-import {copyFile, mkdir} from "node:fs/promises";
+import {copyFile, mkdir, rm} from "node:fs/promises";
 import "./check-assets.mjs";
 
 await mkdir("dist", {recursive: true});
+await rm("dist/LICENSE", {force: true});
 await build({
     entryPoints: ["src/index.js"], outfile: "dist/index.js",
     bundle: true, format: "cjs", platform: "browser", target: "chrome120",
     external: ["siyuan"], footer: {js: "module.exports = module.exports.default;"},
     legalComments: "none",
 });
-for (const file of ["plugin.json", "README.md", "LICENSE", "icon.png", "preview.png"]) {
+for (const file of ["plugin.json", "README.md", "icon.png", "preview.png"]) {
     await copyFile(file, `dist/${file}`);
 }
 await copyFile("src/index.css", "dist/index.css");

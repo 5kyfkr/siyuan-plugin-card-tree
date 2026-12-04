@@ -2,39 +2,62 @@ import "../../src/index.css";
 import {CardTreeStore} from "../../src/store.js";
 import {CardTreeView} from "../../src/view.js";
 
-function doc(id, title, path, count = 0, content = "") {
-    return {id, title, path, subFileCount: count, notebookId: "knowledge", mtime: Date.UTC(2026, 9, 5, 10) / 1000, content};
+function doc(id, title, path, subFileCount = 0, content = "") {
+    return {id, title, path, subFileCount, notebookId: "knowledge", mtime: Date.UTC(2026, 10, 12, 6, 35) / 1000, content};
 }
 
-const inbox = doc("inbox", "收集箱", "/inbox.sy");
-const projects = doc("projects", "项目笔记", "/projects.sy", 2);
-const reading = doc("reading", "读书笔记", "/reading.sy", 3);
-const ideas = doc("ideas", "灵感备忘", "/ideas.sy");
-const research = doc("research", "资料整理", "/projects/research.sy", 0,
-    "<p>把零散资料，整理成可复用的知识。</p><p>本周收集了产品案例、设计参考和实现方案。先归纳共同问题，再记录值得尝试的做法。</p><p>• 收集：保留来源与关键摘录<br>• 整理：按主题建立笔记层级<br>• 回顾：把结论连接到具体项目</p>");
+const projects = doc("projects", "项目笔记", "/projects.sy", 3);
+const reading = doc("reading", "读书笔记", "/reading.sy", 6);
 const design = doc("design", "页面设计", "/projects/design.sy", 2,
-    "<p>让导航清楚，让内容更容易阅读。</p><p>左侧保留文档层级，右侧先看正文摘要。需要深入时，再打开笔记或进入下一层。</p><p>设计记录<br>留白紧凑，标题层级明确。<br>卡片随空间自动分列。<br>颜色与字体跟随思源主题。</p>");
+    "<p>先梳理页面之间的关系，再调整导航与信息层级。</p><p>左侧保留文档树，右侧用卡片浏览摘要。浏览到需要细看的笔记时，再打开正文。</p>");
 const branches = {
-    "/": [inbox, projects, reading, ideas],
-    "/projects.sy": [research, design],
+    "/": [
+        doc("inbox", "收集箱", "/inbox.sy"), projects, reading,
+        doc("ideas", "灵感备忘", "/ideas.sy"),
+    ],
+    "/projects.sy": [
+        doc("research", "资料整理", "/projects/research.sy", 0,
+            "<p>把零散的资料整理成可复用的笔记。</p><p>记录案例的来源、适用场景和判断依据，再按主题归类。暂时无法验证的线索留到下一轮研究。</p>"),
+        design,
+        doc("review", "阶段回顾", "/projects/review.sy", 0,
+            "<p>整理这周已完成的工作，标记仍待确认的问题。</p><p>下周先核对需求和实际使用场景，再决定是否调整页面结构。</p>"),
+    ],
     "/projects/design.sy": [
         doc("layout", "布局与留白", "/projects/design/layout.sy"),
         doc("type", "文字与层级", "/projects/design/type.sy"),
     ],
+    "/reading.sy": [
+        doc("notes", "阅读摘录", "/reading/notes.sy", 0, "<p>摘下值得回看的段落，记清出处和当时的想法。</p>"),
+        doc("method", "阅读方法", "/reading/method.sy", 0, "<p>先看目录，再带着一个问题开始读。</p>"),
+        doc("questions", "待解问题", "/reading/questions.sy", 0, "<p>哪些例子可以和手头的项目互相验证？</p>"),
+        doc("margins", "页边批注", "/reading/margins.sy", 0, "<p>在引文旁边写下疑问，重读时再补充。</p>"),
+        doc("index", "主题索引", "/reading/index.sy", 0, "<p>按主题串起不同书里的观点，回看时也能找到当时的摘录。</p>"),
+        doc("reread", "重读清单", "/reading/reread.sy", 0, "<p>记录准备重读的章节，以及想确认的问题。</p>"),
+    ],
 };
 const api = {
-    async notebooks() { return [{id: "knowledge", name: "知识库", subFileCount: 4}, {id: "daily", name: "日常记录", subFileCount: 0}]; },
+    async notebooks() { return [{id: "knowledge", name: "个人知识库", subFileCount: 4}, {id: "daily", name: "日常记录", subFileCount: 0}]; },
     async children(notebook, path) { return notebook === "knowledge" ? branches[path] || [] : []; },
     async preview(doc) { return {content: doc.content}; },
 };
-const store = new CardTreeStore(api, {
-    selection: {notebookId: "knowledge", path: projects.path, id: projects.id, title: projects.title},
-    expanded: ["knowledge:/", "knowledge:/projects.sy"],
-});
-new CardTreeView(document.querySelector("#workspace"), store, {open() {}, workspace() {}}, "tab");
-await store.start();
-await Promise.all([research, design].map(async doc => {
-    store.previews.set(store.previewKey(doc), store.parse((await api.preview(doc)).content));
-}));
-store.emit({cards: true});
+
+async function mountPreview(id, parent, host, settings) {
+    const store = new CardTreeStore(api, {
+        ...settings,
+        selection: {notebookId: parent.notebookId, path: parent.path, id: parent.id, title: parent.title},
+    });
+    new CardTreeView(document.getElementById(id), store, {open() {}, workspace() {}}, host);
+    for (const note of branches[parent.path]) {
+        store.previews.set(store.previewKey(note), store.parse(note.content));
+    }
+    await store.start();
+}
+
+await Promise.all([
+    mountPreview("desktop-workspace", projects, "tab", {
+        cardHeight: 130,
+        expanded: ["knowledge:/", "knowledge:/projects.sy"],
+    }),
+    mountPreview("mobile-workspace", reading, "mobile", {mobileLayout: "masonry"}),
+]);
 document.documentElement.dataset.ready = "true";

@@ -8,7 +8,7 @@ const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: 
 
 async function pluginFor(frontend, settings = {}) {
     const dom = new JSDOM("<!doctype html><body></body>");
-    const calls = {tabs: [], documents: [], dialogs: [], mounts: [], unmounts: [], saved: []};
+    const calls = {docks: [], tabs: [], documents: [], dialogs: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     class EventBus {
         listeners = new Map();
         on(type, callback) {
@@ -22,15 +22,16 @@ async function pluginFor(frontend, settings = {}) {
         async loadData() { return settings; }
         async saveData(name, data) { calls.saved.push({name, data}); }
         addTab(options) { calls.tabs.push(options); }
-        addDock() {}
+        addDock(options) { calls.docks.push(options); }
         addTopBar() {}
         addCommand() {}
+        openSetting() { calls.settingsOpened++; }
         eventBus = new EventBus();
     }
     class Dialog {
         constructor(options) {
             this.options = options;
-            this.root = {dataset: {}};
+            this.root = dom.window.document.createElement("div");
             this.element = {querySelector: () => this.root};
             calls.dialogs.push(this);
         }
@@ -40,6 +41,7 @@ async function pluginFor(frontend, settings = {}) {
         Plugin, Dialog,
         Setting: class {
             items = [];
+            constructor(options) { this.options = options; }
             addItem(item) { this.items.push(item); }
         },
         getFrontend: () => frontend,
@@ -49,30 +51,115 @@ async function pluginFor(frontend, settings = {}) {
     };
     const context = vm.createContext({
         module: {exports: {}}, require: () => siyuan,
-        document: dom.window.document, fetch() {}, console, AbortController,
+        document: dom.window.document, window: dom.window, fetch() {}, console, AbortController: dom.window.AbortController,
+        ResizeObserver: class { observe() {} disconnect() {} },
+        requestAnimationFrame: () => 1, cancelAnimationFrame() {},
         setTimeout, clearTimeout, queueMicrotask,
     });
     vm.runInContext(bundle.outputFiles[0].text, context);
     const plugin = new context.module.exports.default();
-    plugin.mount = (root, host) => calls.mounts.push(host);
-    plugin.unmount = root => calls.unmounts.push(root);
+    const mount = plugin.mount.bind(plugin);
+    const unmount = plugin.unmount.bind(plugin);
+    plugin.mount = (root, host) => {
+        calls.mounts.push(host);
+        mount(root, host);
+    };
+    plugin.unmount = root => {
+        calls.unmounts.push(root);
+        unmount(root);
+    };
     await plugin.onload();
+    plugin.store.start = () => {};
     return {plugin, calls, dom};
 }
 
-test("mobile clients open a workspace and documents without calling the desktop tab API", async () => {
+test("mobile clients open a workspace and documents without calling the desktop tab API", async t => {
     for (const frontend of ["mobile", "browser-mobile"]) {
-        const {plugin, calls} = await pluginFor(frontend);
+        const {plugin, calls, dom} = await pluginFor(frontend);
+        t.after(async () => { await plugin.onunload(); dom.window.close(); });
         assert.equal(calls.tabs.length, 0);
         plugin.openWorkspace();
         plugin.openWorkspace();
         assert.equal(calls.dialogs.length, 1);
         assert.deepEqual(calls.mounts, ["mobile"]);
+        assert.equal(calls.dialogs[0].root.hasAttribute("data-compact-layout"), true);
         plugin.openDocument("note");
         assert.deepEqual(calls.documents, [{host: "mobile", id: "note"}]);
         assert.equal(calls.unmounts.length, 1);
         assert.equal(plugin.workspaceDialog, null);
     }
+});
+
+test("docks use the frontend layout and update their own font size immediately", async t => {
+    for (const frontend of ["desktop", "mobile", "browser-mobile"]) {
+        const {plugin, calls, dom} = await pluginFor(frontend);
+        t.after(async () => { await plugin.onunload(); dom.window.close(); });
+        const element = dom.window.document.createElement("div");
+        const mobile = frontend !== "desktop";
+        calls.docks[0].init.call({element});
+        assert.equal(element.dataset.host, "dock");
+        assert.equal(element.hasAttribute("data-compact-layout"), mobile);
+        const menu = element.querySelector(".ct-mobile-options");
+        assert.equal(menu.hidden, false);
+        assert.equal(menu.querySelector(".ct-layout-options").hidden, !mobile);
+        if (mobile) {
+            menu.querySelector(".ct-more-toggle").click();
+            const settings = [...menu.querySelectorAll("button")].find(button => button.textContent === "插件设置");
+            settings.click();
+            assert.equal(menu.querySelector(".ct-mobile-options-panel").hidden, true);
+            assert.equal(calls.settingsOpened, 1);
+        }
+        assert.equal(element.style.getPropertyValue("--ct-font-size"), mobile ? "12px" : "13px");
+        for (const [title, size] of [["桌面端字号", "16"], ["移动端字号", "11"]]) {
+            const select = plugin.setting.items.find(item => item.title === title).createActionElement();
+            select.value = size;
+            select.dispatchEvent(new dom.window.Event("change"));
+        }
+        assert.equal(element.style.getPropertyValue("--ct-font-size"), mobile ? "11px" : "16px");
+        await plugin.flushSettings();
+        const saved = calls.saved.at(-1).data;
+        assert.equal(saved.desktopFontSize, 16);
+        assert.equal(saved.mobileFontSize, 11);
+        const restored = await pluginFor(frontend, saved);
+        t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+        for (const [title, size] of [["桌面端字号", "16"], ["移动端字号", "11"]]) {
+            assert.equal(restored.plugin.setting.items.find(item => item.title === title).createActionElement().value, size);
+        }
+        calls.docks[0].destroy.call({element});
+        assert.equal(element.hasAttribute("data-compact-layout"), false);
+    }
+});
+
+test("desktop and compact card heights save independently from settings", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const element = dom.window.document.createElement("div");
+    calls.docks[0].init.call({element});
+    const input = plugin.setting.items.find(item => item.title === "卡片固定高度").createActionElement();
+    assert.equal(input.min, "100");
+    assert.equal(input.value, "300");
+    input.value = "100";
+    assert.equal(input.checkValidity(), true);
+    input.dispatchEvent(new dom.window.Event("input"));
+    plugin.setting.options.confirmCallback();
+    assert.equal(element.style.getPropertyValue("--ct-card-height"), "100px");
+    const compactInput = plugin.setting.items.find(item => item.title === "窄屏卡片高度上限").createActionElement();
+    assert.equal(compactInput.min, "100");
+    assert.equal(compactInput.value, "180");
+    compactInput.value = "140";
+    compactInput.dispatchEvent(new dom.window.Event("input"));
+    plugin.setting.options.confirmCallback();
+    assert.equal(element.style.getPropertyValue("--ct-card-height"), "100px");
+    await plugin.flushSettings();
+    const saved = calls.saved.at(-1).data;
+    assert.equal(saved.cardHeight, 100);
+    assert.equal(saved.compactCardHeight, 140);
+
+    const restored = await pluginFor("mobile", saved);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    const mobileElement = restored.dom.window.document.createElement("div");
+    restored.calls.docks[0].init.call({element: mobileElement});
+    assert.equal(mobileElement.style.getPropertyValue("--ct-card-height"), "140px");
 });
 
 test("desktop workspaces keep opening notes in the right pane", async () => {
@@ -142,4 +229,31 @@ test("mobile preserves the preference but disables the mouse hover feature", asy
     assert.equal(toggle.disabled, true);
     assert.equal(plugin.hoverPreview.enabled, false);
     assert.equal(plugin.store.settings().hoverPreviewEnabled, true);
+});
+
+
+test("card outlines are opt-in and the chosen color survives reload", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const action = plugin.setting.items.find(item => item.title === "卡片边线").createActionElement();
+    dom.window.document.body.append(action);
+    const [toggle, color] = action.querySelectorAll("input");
+    assert.equal(toggle.checked, false);
+    assert.equal(color.disabled, true);
+    toggle.click();
+    assert.equal(color.disabled, false);
+    color.value = "#357683";
+    color.dispatchEvent(new dom.window.Event("change"));
+    await plugin.flushSettings();
+    const restored = await pluginFor("mobile", calls.saved.at(-1).data);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    const restoredAction = restored.plugin.setting.items.find(item => item.title === "卡片边线").createActionElement();
+    restored.dom.window.document.body.append(restoredAction);
+    const [restoredToggle, restoredColor] = restoredAction.querySelectorAll("input");
+    assert.equal(restoredToggle.checked, true);
+    assert.equal(restoredColor.value, "#357683");
+    restoredToggle.click();
+    assert.equal(restoredColor.disabled, true);
+    assert.equal(restored.plugin.store.settings().cardBorderEnabled, false);
+    assert.equal(restored.plugin.store.settings().cardBorderColor, "#357683");
 });

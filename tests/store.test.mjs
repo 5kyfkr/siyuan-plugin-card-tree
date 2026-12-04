@@ -52,7 +52,9 @@ test("card height is persisted and clamped to the supported range", () => {
     assert.equal(store.cardHeight, 280);
     assert.equal(saved.at(-1).cardHeight, 280);
     store.setCardHeight(1);
-    assert.equal(store.cardHeight, 220);
+    assert.equal(store.cardHeight, 100);
+    assert.equal(saved.at(-1).cardHeight, 100);
+    assert.equal(new CardTreeStore(fakeAPI(), saved.at(-1)).cardHeight, 100);
 });
 
 test("creating a child document refreshes its parent branch", async () => {

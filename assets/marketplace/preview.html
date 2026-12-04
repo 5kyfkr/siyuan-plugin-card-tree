@@ -11,44 +11,59 @@
         * { box-sizing: border-box; }
         html, body { margin: 0; width: 1024px; height: 768px; overflow: hidden; }
         body { color: #254237; background: #F2F0E7; font-family: "Marketplace Sans", sans-serif; }
-        .poster { position: relative; width: 1024px; height: 768px; padding: 40px 52px; }
-        .identity { display: flex; align-items: center; gap: 10px; height: 24px; font-size: 14px; color: #63786B; }
-        .identity span:first-child { width: 7px; height: 7px; border-radius: 50%; background: #4A7964; }
-        .identity .divider { color: #A5AEA1; }
-        .headline { margin: 18px 0 8px; font-size: 48px; line-height: 1.25; font-weight: 700; letter-spacing: -1.5px; }
-        .description { margin: 0; font-size: 19px; line-height: 1.6; color: #63786B; }
-        .brand-icon { position: absolute; width: 104px; height: 104px; top: 56px; right: 49px; }
-        .window { margin-top: 30px; width: 920px; height: 470px; overflow: hidden; border: 1px solid #C9D1C4; border-radius: 12px; box-shadow: 0 12px 26px #2542370D; background: #FAFAF5; }
-        #workspace {
-            --b3-theme-background: #FAFAF5;
-            --b3-theme-surface: #EDEFE6;
-            --b3-theme-on-background: #304D3D;
-            --b3-theme-on-surface: #6F8071;
-            --b3-border-color: #D5DBCE;
+        .poster { padding: 32px 40px; }
+        .masthead { display: flex; align-items: flex-start; justify-content: space-between; }
+        .eyebrow { margin: 0; color: #3E6350; font-size: 14px; line-height: 20px; }
+        .headline { margin: 5px 0 4px; font-size: 50px; line-height: 1.2; font-weight: 700; }
+        .description { margin: 0; font-size: 18px; line-height: 26px; color: #52665B; }
+        .brand-icon { width: 88px; height: 88px; }
+        .showcase { display: grid; grid-template-columns: minmax(0, 1fr) 312px; gap: 22px; margin-top: 26px; }
+        .showcase figure { min-width: 0; margin: 0; }
+        .showcase figcaption { margin: 0 0 8px; font-size: 14px; line-height: 22px; font-weight: 600; color: #3E6350; }
+        .window {
+            --b3-theme-background: #FBFCFB;
+            --b3-theme-surface: #F0F2F1;
+            --b3-theme-on-background: #26312D;
+            --b3-theme-on-surface: #59635E;
+            --b3-border-color: #DBE0DB;
             --b3-theme-primary: #3E7158;
-            --b3-list-hover: #E4EADD;
-            --b3-theme-primary-lightest: #DAE6D7;
+            --b3-list-hover: #E7EEE9;
+            --b3-theme-primary-lightest: #DEEAE1;
             --b3-font-family: "Marketplace Sans", sans-serif;
+            height: 484px;
+            overflow: hidden;
+            border: 1px solid #D2D9D0;
+            border-radius: 14px;
+            background: #FBFCFB;
         }
-        .b3-text-field, .b3-select { min-height: 30px; padding: 5px 9px; border: 1px solid #DAE0D2; border-radius: 5px; color: #5B705E; background: #F0F2E9; font-size: 12px; }
-        .b3-text-field::placeholder { color: #7C8C7E; }
-        .features { display: flex; align-items: center; gap: 29px; margin: 27px 0 0; font-size: 15px; color: #3E6350; }
-        .features span { display: flex; align-items: center; gap: 9px; }
-        .features span::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #759779; }
-        .features .compatibility { margin-left: auto; font-size: 12px; color: #7E8A7C; }
-        .features .compatibility::before { display: none; }
+        .features { display: flex; gap: 23px; margin: 24px 0 0; padding-top: 12px; border-top: 1px solid #D2D9CD; color: #52665B; font-size: 13px; line-height: 20px; }
+        .features span { display: flex; align-items: center; gap: 8px; }
+        .features span::before { content: ""; width: 5px; height: 5px; border-radius: 50%; background: #5B856B; }
     </style>
 </head>
 <body>
     <!-- WORKSPACE_ICONS -->
-    <main class="poster">
-        <div class="identity"><span></span><span>思源笔记</span><span class="divider">/</span><span>桌面插件</span></div>
-        <h1 class="headline">卡片文档树</h1>
-        <p class="description">保留笔记层级，让内容一目了然。</p>
-        <img class="brand-icon" src="/marketplace-icon.svg" alt="卡片文档树图标">
-        <div class="window"><div id="workspace"></div></div>
-        <div class="features"><span>文档树与卡片联动</span><span>预览正文摘要</span><span>定位子笔记</span><span class="compatibility">适用于思源 3.8.6 及以上</span></div>
-    </main>
+    <div class="poster">
+        <header class="masthead">
+            <div>
+                <p class="eyebrow">思源笔记插件</p>
+                <h1 class="headline">卡片文档树</h1>
+                <p class="description">沿着文档树浏览，在卡片里读摘要。</p>
+            </div>
+            <img class="brand-icon" src="/marketplace-icon.svg" alt="卡片文档树图标">
+        </header>
+        <section class="showcase" aria-label="插件界面预览">
+            <figure>
+                <figcaption>桌面工作台</figcaption>
+                <div class="window"><div id="desktop-workspace"></div></div>
+            </figure>
+            <figure>
+                <figcaption>移动端 · 双列瀑布流</figcaption>
+                <div class="window"><div id="mobile-workspace"></div></div>
+            </figure>
+        </section>
+        <footer class="features"><span>文档树与卡片联动</span><span>卡片高度可调</span><span>桌面与移动端字号独立设置</span></footer>
+    </div>
     <script type="module" src="/marketplace.js"></script>
 </body>
 </html>
