@@ -83,7 +83,6 @@
 .ct-tree-arrow:disabled { visibility: hidden; }
 .ct-tree-count { color: var(--ct-muted); font-size: var(--ct-font-meta); font-variant-numeric: tabular-nums; }
 .ct-tree-menu { display: none; padding: 4px; min-height: 24px; }
-.ct-tree-hint { border-top: 1px solid var(--ct-border); color: var(--ct-muted); font-size: var(--ct-font-meta); padding: 12px 16px; line-height: 1.7; }
 .ct-tree-loading { color: var(--ct-muted); font-size: var(--ct-font-small); padding: 4px 30px; }
 .ct-context-menu { position: absolute; z-index: 20; min-width: 132px; padding: 4px; border: 1px solid var(--ct-border); border-radius: 6px; background: var(--ct-surface); box-shadow: 0 8px 24px rgb(0 0 0 / 24%); }
 .ct-context-menu-item { display: block; width: 100%; padding: 7px 10px; border: 0; border-radius: 4px; color: var(--ct-text); background: transparent; text-align: left; font-size: var(--ct-font-small); }

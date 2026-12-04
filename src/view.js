@@ -87,7 +87,6 @@ export class CardTreeView {
                 <nav class="ct-tree-pane" aria-label="笔记本和文档树">
                     <div class="ct-tree-heading"><span>笔记本</span><button type="button" class="ct-button ct-collapse" title="折叠全部" aria-label="折叠全部"><svg aria-hidden="true"><use href="#iconContract"></use></svg></button></div>
                     <div class="ct-scroll-area"><div class="ct-tree-scroll" tabindex="0" role="region" aria-label="文档树滚动区域"><ul class="ct-tree" role="tree" aria-label="文档树"></ul></div></div>
-                    <div class="ct-tree-hint">点击文档，浏览它的子笔记</div>
                 </nav>
                 <main class="ct-main">
                     <label class="ct-search" hidden><svg aria-hidden="true"><use href="#iconSearch"></use></svg><input class="b3-text-field ct-search-input" type="search" placeholder="筛选本层笔记标题" aria-label="筛选本层笔记标题"></label>
