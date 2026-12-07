@@ -34,12 +34,19 @@ export class CardTreeStore {
         this.persist = persist;
         this.parse = parse;
         this.notebooks = [];
+        this.pinnedDocs = [];
+        this.recentDocs = [];
+        this.pinnedDocsSupported = false;
         this.selection = null;
         this.cards = [];
         this.branches = new Map();
         this.documents = new Map();
         this.branchRequests = new Map();
         this.expanded = new Set(Array.isArray(settings.expanded) ? settings.expanded : []);
+        this.treeSections = {
+            pinned: settings.treeSections?.pinned !== false,
+            recent: settings.treeSections?.recent !== false,
+        };
         this.previews = new Map();
         this.previewRequests = new Map();
         this.previewQueue = [];
@@ -84,6 +91,7 @@ export class CardTreeStore {
         return {
             selection: this.selection || (!this.started ? this.restored : null) || null,
             expanded: [...this.expanded].slice(-300),
+            treeSections: {...this.treeSections},
             sort: this.sort,
             cardDensity: this.cardDensity,
             cardHeight: this.cardHeight,
@@ -105,6 +113,7 @@ export class CardTreeStore {
         this.started = true;
         this.loading = true;
         this.emit();
+        const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
             this.notebooks = await this.api.notebooks(this.controller.signal);
             const notebook = this.notebooks.find(item => item.id === this.restored?.notebookId) || this.notebooks[0];
@@ -123,6 +132,52 @@ export class CardTreeStore {
             this.loading = false;
             this.emit();
         }
+        await sections;
+    }
+
+    async loadRecentDocs() {
+        if (this.disposed || !this.api.recentDocs) return;
+        const signal = this.controller.signal;
+        const request = this.api.recentDocs(signal);
+        this.recentDocsRequest = request;
+        try {
+            const docs = await request;
+            if (this.disposed || signal.aborted || this.recentDocsRequest !== request) return;
+            this.recentDocs = docs;
+            this.emit({recent: true});
+        } catch {
+            // The history is optional and can be unavailable on older or read-only hosts.
+        }
+    }
+
+    async resolveRecentDocument(doc) {
+        const info = await this.api.blockInfo(doc.rootID, this.controller.signal);
+        const notebook = this.notebooks.find(item => item.id === info?.box);
+        if (!notebook || info.rootID !== doc.rootID || !info.path?.endsWith(".sy")) {
+            throw new Error("文档已不可用，请刷新最近浏览");
+        }
+        return {id: doc.rootID, notebookId: notebook.id, path: info.path, title: info.rootTitle || doc.title};
+    }
+
+    async loadPinnedDocs() {
+        if (this.disposed || !this.api.pinnedDocs) return;
+        const signal = this.controller.signal;
+        const request = this.api.pinnedDocs(signal);
+        this.pinnedDocsRequest = request;
+        try {
+            const docs = await request;
+            if (this.disposed || signal.aborted || this.pinnedDocsRequest !== request) return;
+            this.pinnedDocs = docs;
+            this.pinnedDocsSupported = true;
+            this.emit({tree: true});
+        } catch {
+            // Older SiYuan versions do not have the pinned documents endpoint.
+        }
+    }
+
+    async setPinned(doc, pinned) {
+        await this.api.updatePinnedDoc(doc.id, pinned, this.controller.signal);
+        await this.loadPinnedDocs();
     }
 
     notebookSelection(notebook) {
@@ -179,6 +234,19 @@ export class CardTreeStore {
         if (generation !== this.generation || this.disposed) return;
         this.loading = false;
         this.emit();
+    }
+
+    toggleTreeSection(section) {
+        this.treeSections[section] = !this.treeSections[section];
+        this.save();
+        this.emit({treeSections: true});
+    }
+
+    collapseTree() {
+        this.expanded.clear();
+        this.treeSections = {pinned: false, recent: false};
+        this.save();
+        this.emit({tree: true, treeSections: true});
     }
 
     async toggle(notebookId, path) {
@@ -475,6 +543,7 @@ export class CardTreeStore {
         this.error = "";
         this.loading = true;
         this.emit();
+        const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
             if (selection?.id && typeof this.api.blockInfo === "function") {
                 try {
@@ -511,6 +580,7 @@ export class CardTreeStore {
             this.loading = false;
             this.emit();
         }
+        await sections;
     }
 
     dispose() {

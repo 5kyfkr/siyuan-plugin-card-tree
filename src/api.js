@@ -35,6 +35,22 @@ export class KernelAPI {
         return (data?.notebooks || []).filter(item => item && !item.closed && !(item.encrypted && !item.unlocked));
     }
 
+    async recentDocs(signal) {
+        const docs = await this.post("/api/storage/getRecentDocs", {sortBy: "viewedAt"}, signal);
+        return (docs || []).filter(doc => doc?.rootID).slice(0, 20);
+    }
+
+    async pinnedDocs(signal) {
+        const docs = await this.post("/api/filetree/getPinnedDocs", {}, signal);
+        return (docs || []).map(doc => ({
+            ...doc, notebookId: doc.notebook, title: doc.name || doc.id,
+        }));
+    }
+
+    async updatePinnedDoc(id, pinned, signal) {
+        await this.post("/api/filetree/updatePinnedDocs", {ids: [id], action: pinned ? "pin" : "unpin"}, signal);
+    }
+
     async children(notebook, path, signal) {
         const data = await this.post("/api/filetree/listDocsByPath", {
             notebook, path, maxListCount: 0, ignoreMaxListHint: true,

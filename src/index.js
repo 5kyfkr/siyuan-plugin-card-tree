@@ -170,6 +170,14 @@ export default class CardTreePlugin extends Plugin {
             this.hoverPreview.invalidate();
             if (this.views.size) this.scheduleRefresh();
         };
+        this.onRecentDoc = () => {
+            if (!this.views.size) return;
+            clearTimeout(this.recentTimer);
+            // SiYuan records the view asynchronously after switching editors.
+            this.recentTimer = setTimeout(() => this.store.loadRecentDocs(), 500);
+        };
+        this.eventBus.on("loaded-protyle-static", this.onRecentDoc);
+        this.eventBus.on("switch-protyle", this.onRecentDoc);
         this.eventBus.on("ws-main", this.onWS);
         this.eventBus.on("sync-end", this.onSync);
         this.eventBus.on("opened-notebook", this.onSync);
@@ -208,6 +216,11 @@ export default class CardTreePlugin extends Plugin {
             locate: () => this.locateCurrentDocument(view),
             rename: doc => this.renameDocument(doc),
             delete: doc => this.confirmDeleteDocument(doc),
+            menuError: error => showMessage("无法打开文档菜单：" + error.message, 3500, "error"),
+            pin: async (doc, pinned) => {
+                try { await this.store.setPinned(doc, pinned); }
+                catch (error) { showMessage((pinned ? "置顶失败：" : "取消置顶失败：") + error.message, 3500, "error"); }
+            },
             nativeMenu: typeof openDocTreeMenu === "function" ? async (doc, position) => {
                 const opened = await openDocTreeMenu({
                     position,
@@ -218,6 +231,7 @@ export default class CardTreePlugin extends Plugin {
         }, host, this.mobile);
         this.views.set(root, view);
         this.storeStartPromise ||= this.store.start();
+        Promise.resolve(this.storeStartPromise).then(() => this.watchPinnedDocs());
         if (this.pendingLocate) {
             const pending = this.pendingLocate;
             this.pendingLocate = null;
@@ -344,10 +358,36 @@ export default class CardTreePlugin extends Plugin {
         }
     }
 
+    watchPinnedDocs() {
+        if (this.disposed || this.pinsSocket || !this.store.pinnedDocsSupported || !this.app?.appId) return;
+        // The kernel sends pinnedDocsChanged on the filetree socket, not ws-main.
+        const url = new URL("/ws", window.location.href);
+        url.protocol = url.protocol === "https:" ? "wss:" : "ws:";
+        url.search = new URLSearchParams({
+            app: this.app.appId, id: `${this.name}-pins-${Date.now()}`, type: "filetree",
+        });
+        const socket = new WebSocket(url);
+        this.pinsSocket = socket;
+        socket.onopen = () => this.store.loadPinnedDocs();
+        socket.onmessage = event => {
+            let cmd;
+            try { ({cmd} = JSON.parse(event.data)); }
+            catch { return; }
+            if (cmd !== "pinnedDocsChanged" && cmd !== "reloadFiletree" && cmd !== "reloadDocInfo" && !TREE_COMMANDS.has(cmd)) return;
+            clearTimeout(this.pinsRefreshTimer);
+            this.pinsRefreshTimer = setTimeout(() => this.store.loadPinnedDocs(), 150);
+        };
+        socket.onclose = event => {
+            if (this.pinsSocket !== socket) return;
+            this.pinsSocket = null;
+            if (!event.reason.includes("unauthenticated")) this.pinsReconnectTimer = setTimeout(() => this.watchPinnedDocs(), 3000);
+        };
+    }
+
     scheduleRefresh() {
         clearTimeout(this.refreshTimer);
         this.refreshTimer = setTimeout(() => {
-            if (!this.disposed) this.store.refresh();
+            if (!this.disposed) Promise.resolve(this.store.refresh()).then(() => this.watchPinnedDocs());
         }, 500);
     }
 
@@ -374,8 +414,20 @@ export default class CardTreePlugin extends Plugin {
         clearTimeout(this.saveTimer);
         clearTimeout(this.refreshTimer);
         clearTimeout(this.contentTimer);
+        clearTimeout(this.recentTimer);
+        clearTimeout(this.pinsRefreshTimer);
+        clearTimeout(this.pinsReconnectTimer);
+        if (this.pinsSocket) {
+            this.pinsSocket.onclose = null;
+            this.pinsSocket.close();
+            this.pinsSocket = null;
+        }
         document.removeEventListener("click", this.onNativeClick, true);
         if (this.onWS) this.eventBus.off("ws-main", this.onWS);
+        if (this.onRecentDoc) {
+            this.eventBus.off("loaded-protyle-static", this.onRecentDoc);
+            this.eventBus.off("switch-protyle", this.onRecentDoc);
+        }
         if (this.onSync) {
             this.eventBus.off("sync-end", this.onSync);
             this.eventBus.off("opened-notebook", this.onSync);

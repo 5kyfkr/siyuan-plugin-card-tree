@@ -4,12 +4,13 @@ import {JSDOM} from "jsdom";
 import {CardTreeStore} from "../src/store.js";
 import {CardTreeView} from "../src/view.js";
 
-function mount(t, branches, host = "tab", settings = {}, actions = {open() {}}) {
+function mount(t, branches, host = "tab", settings = {}, actions = {open() {}}, intersectionObserver) {
     const dom = new JSDOM("<!doctype html><div id='app'></div>", {pretendToBeVisual: true});
     const globals = {
         window: dom.window, document: dom.window.document, AbortController: dom.window.AbortController,
         requestAnimationFrame: dom.window.requestAnimationFrame.bind(dom.window),
         cancelAnimationFrame: dom.window.cancelAnimationFrame.bind(dom.window),
+        IntersectionObserver: intersectionObserver,
         ResizeObserver: class {
             constructor(callback) { this.callback = callback; }
             observe() {}
@@ -59,6 +60,8 @@ test("tree nodes show notebook and document icons, with a fallback for invalid o
     const treeIcon = id => treeRow(`/${id}.sy`).querySelector(".ct-tree-icon");
     assert.equal(treeRow("/").querySelector(".ct-tree-icon").textContent, "📚");
     assert.equal(treeIcon("emoji").textContent, "👩‍💻");
+    assert.equal(root.querySelector('[data-doc-id="emoji"] .ct-card-title > .ct-tree-icon').textContent, "👩‍💻");
+    assert.ok(root.querySelector('[data-doc-id="missing"] .ct-card-title use[href="#iconFile"]'));
     assert.equal(treeIcon("emoji").getAttribute("aria-hidden"), "true");
     assert.equal(treeIcon("custom").getAttribute("src"), "/emojis/%E7%9B%AE%E5%BD%95/%E6%96%87%E6%A1%A3%20%E5%9B%BE%E6%A0%87.svg");
     assert.equal(treeIcon("dynamic").getAttribute("src"), "/api/icon/getDynamicIcon?type=1&color=blue");
@@ -68,6 +71,132 @@ test("tree nodes show notebook and document icons, with a fallback for invalid o
     for (const id of ["network", "invalid", "missing"]) {
         assert.ok(treeRow(`/${id}.sy`).querySelector('svg > use[href="#iconFile"]'));
     }
+});
+
+test("the sidebar uses kernel pins and recent documents and keeps its pin menu in sync", async t => {
+    const parent = doc("parent", "/parent.sy", "Parent", 1);
+    const child = doc("child", "/parent/child.sy", "Child");
+    const other = doc("other", "/other.sy", "Other");
+    let pins = [other, parent];
+    const opened = [];
+    const {store, root} = mount(t, {"/": [parent, other], [parent.path]: [child]}, "tab", {}, {
+        open: id => opened.push(id),
+        pin: (document, pinned) => store.setPinned(document, pinned),
+    });
+    store.api.pinnedDocs = async () => pins;
+    store.api.updatePinnedDoc = async (id, pinned) => {
+        assert.equal(id, other.id);
+        pins = pinned ? [other, ...pins] : pins.filter(item => item.id !== id);
+    };
+    store.api.recentDocs = async () => [{rootID: child.id, title: child.title, icon: "1f4dd"}];
+    await store.start();
+
+    const pinnedTitles = () => [...root.querySelectorAll(".ct-pinned-tree .ct-tree-text")].map(node => node.textContent);
+    assert.deepEqual(pinnedTitles(), ["Other", "Parent"]);
+    root.querySelector('.ct-pinned-tree [aria-expanded="false"] .ct-tree-arrow').click();
+    await new Promise(setImmediate);
+    assert.deepEqual(pinnedTitles(), ["Other", "Parent", "Child"]);
+    const recent = root.querySelector(".ct-recent-row");
+    assert.equal(recent.querySelector(".ct-tree-text").textContent, "Child");
+    recent.click();
+    assert.deepEqual(opened, [child.id]);
+
+    const pin = root.querySelector('[data-doc-id="other"] .ct-card-pin');
+    assert.equal(pin.hidden, false);
+    assert.ok(pin.querySelector('use[href="#iconPin"]'));
+    const menu = root.querySelector('[data-doc-id="other"] .ct-card-menu');
+    menu.click();
+    root.querySelector('[data-menu-action="unpin"]').click();
+    await new Promise(setImmediate);
+    assert.deepEqual(pinnedTitles(), ["Parent", "Child"]);
+    assert.equal(pin.hidden, true);
+    menu.click();
+    root.querySelector('[data-menu-action="pin"]').click();
+    await new Promise(setImmediate);
+    assert.deepEqual(pinnedTitles(), ["Other", "Parent", "Child"]);
+    assert.equal(pin.hidden, false);
+    pins = [];
+    await store.loadPinnedDocs();
+    assert.equal(pin.hidden, true);
+    assert.equal(root.querySelector(".ct-pinned").hidden, true);
+    assert.equal(root.querySelector(".ct-recent").hidden, false);
+});
+
+test("recent documents open the shared context menu with their current notebook and path", async t => {
+    const target = doc("recent", "/moved/recent.sy", "Current title");
+    const calls = [];
+    const {store, root} = mount(t, {}, "tab", {}, {
+        open: id => calls.push(["open", id]),
+        pin: (value, pinned) => calls.push(["pin", value, pinned]),
+        rename: value => calls.push(["rename", value]),
+        delete: value => calls.push(["delete", value]),
+        nativeMenu: value => calls.push(["native", value]),
+    });
+    store.api.recentDocs = async () => [{rootID: target.id, title: "Old title"}];
+    store.api.pinnedDocs = async () => [target];
+    store.api.blockInfo = async id => {
+        assert.equal(id, target.id);
+        return {box: target.notebookId, path: target.path, rootID: target.id, rootTitle: target.title};
+    };
+    await store.start();
+    assert.deepEqual([...root.querySelectorAll(".ct-tree-section-toggle")].map(node => node.textContent), ["最近浏览", "置顶文档"]);
+
+    const row = root.querySelector(".ct-recent-row");
+    const menu = root.querySelector(".ct-context-menu");
+    const rightClick = () => {
+        const event = new window.MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 40, clientY: 60});
+        row.dispatchEvent(event);
+        assert.equal(event.defaultPrevented, true);
+    };
+    rightClick();
+    await new Promise(setImmediate);
+    assert.equal(menu.hidden, false);
+    assert.deepEqual([...menu.querySelectorAll("[data-menu-action]")].map(item => item.dataset.menuAction), [
+        "create-child", "unpin", "rename", "delete", "native-menu",
+    ]);
+    menu.querySelector('[data-menu-action="delete"]').click();
+    assert.deepEqual(calls, [["delete", {id: target.id, notebookId: target.notebookId, path: target.path, title: target.title}]]);
+
+    rightClick();
+    row.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+    await new Promise(setImmediate);
+    assert.equal(menu.hidden, true);
+});
+
+test("sidebar sections save their collapse states independently", async t => {
+    const parent = doc("parent", "/parent.sy", "Parent");
+    const {store, root} = mount(t, {"/": [parent]});
+    let settings;
+    store.persist = value => { settings = value; };
+    store.api.pinnedDocs = async () => [parent];
+    store.api.recentDocs = async () => [{rootID: parent.id, title: parent.title}];
+    await store.start();
+
+    const pinned = root.querySelector(".ct-pinned .ct-tree-section-toggle");
+    const recent = root.querySelector(".ct-recent .ct-tree-section-toggle");
+    const assertOpen = (toggle, open) => {
+        assert.equal(toggle.getAttribute("aria-expanded"), String(open));
+        assert.equal(toggle.nextElementSibling.hidden, !open);
+    };
+    assertOpen(pinned, true);
+    assertOpen(recent, true);
+    pinned.click();
+    assertOpen(pinned, false);
+    assertOpen(recent, true);
+    assert.deepEqual(settings.treeSections, {pinned: false, recent: true});
+
+    recent.click();
+    pinned.click();
+    assertOpen(pinned, true);
+    assertOpen(recent, false);
+    const restored = new CardTreeStore(store.api, settings);
+    assert.deepEqual(restored.treeSections, {pinned: true, recent: false});
+    restored.dispose();
+
+    root.querySelector(".ct-collapse").click();
+    assertOpen(pinned, false);
+    assertOpen(recent, false);
+    assert.deepEqual(settings.treeSections, {pinned: false, recent: false});
 });
 
 test("the toolbar shows the notebook icon in the breadcrumb and compact title", async t => {
@@ -356,6 +485,31 @@ test("the desktop timeline groups cards by the local update day and preserves th
     assert.deepEqual(ids(), ["older", "second", "later", "invalid"]);
     assert.equal(filter.value, "笔记");
     assert.equal(store.selection.path, "/");
+});
+
+test("reaching the card list end appends pages without resetting cards or scroll", async t => {
+    class IntersectionObserver {
+        constructor(callback) { this.callback = callback; }
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+    }
+    const entries = Array.from({length: 85}, (_, index) => doc(`doc-${index}`, `/doc-${index}.sy`, `Doc ${index}`));
+    const {view, store, root} = mount(t, {"/": entries}, "tab", {}, {open() {}}, IntersectionObserver);
+    await store.start();
+    const count = () => root.querySelectorAll(".ct-card").length;
+    const first = root.querySelector(".ct-card");
+    assert.equal(count(), 40);
+    view.scroller.scrollTop = 500;
+    view.pageObserver.callback([{isIntersecting: false}]);
+    assert.equal(count(), 40);
+    view.pageObserver.callback([{isIntersecting: true}]);
+    assert.equal(count(), 80);
+    assert.equal(view.scroller.scrollTop, 500);
+    assert.equal(root.querySelector(".ct-card"), first);
+    view.pageObserver.callback([{isIntersecting: true}]);
+    assert.equal(count(), 85);
+    assert.equal(view.moreCards.hidden, true);
 });
 
 test("a restored timeline groups across pagination and locates a leaf by its timeline order", async t => {
