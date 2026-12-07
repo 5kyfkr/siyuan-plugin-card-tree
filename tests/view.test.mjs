@@ -70,6 +70,65 @@ test("tree nodes show notebook and document icons, with a fallback for invalid o
     }
 });
 
+test("the toolbar shows the notebook icon in the breadcrumb and compact title", async t => {
+    const notebook = {id: "box", name: "Notebook", icon: "1f4da"};
+    const parent = doc("parent", "/parent.sy", "Parent document");
+    const {store, view, root} = mount(t, {"/": [parent]}, "dock");
+    store.api.notebooks = async () => [notebook];
+    await store.start();
+    const assertNotebookIcon = node => {
+        assert.equal(node.querySelector(".ct-context-text")?.textContent, notebook.name);
+        assert.equal(node.querySelector('.ct-tree-icon[aria-hidden="true"]')?.textContent, String.fromCodePoint(0x1f4da));
+    };
+
+    assertNotebookIcon(root.querySelector(".ct-crumb-current"));
+    await store.select(store.documentSelection(parent));
+    const notebookCrumb = root.querySelector(".ct-crumb-ancestors .ct-crumb");
+    assertNotebookIcon(notebookCrumb);
+    notebookCrumb.click();
+    await new Promise(setImmediate);
+    assert.equal(store.selection.path, "/");
+
+    view.layoutObserver.callback([{contentRect: {width: 320}}]);
+    const title = root.querySelector(".ct-mobile-title");
+    assert.equal(title.hidden, false);
+    assertNotebookIcon(title);
+
+    notebook.icon = "";
+    await store.refresh();
+    assert.ok(title.querySelector('svg > use[href="#iconFilesRoot"]'));
+});
+
+test("the current document title shows its icon after restoring a collapsed branch", async t => {
+    const current = {...doc("nested", "/parent/nested.sy", "Nested document"), icon: "folder/custom.png"};
+    const selection = {id: current.id, notebookId: current.notebookId, path: current.path, title: current.title};
+    const opened = [];
+    const {store, view, root} = mount(t, {"/parent.sy": [current]}, "dock", {selection}, {open: id => opened.push(id)});
+    await store.start();
+    assert.equal(store.expanded.size, 0);
+
+    const breadcrumb = root.querySelector(".ct-crumb-current");
+    assert.equal(breadcrumb.textContent, current.title);
+    assert.equal(breadcrumb.querySelector("img")?.getAttribute("src"), "/emojis/folder/custom.png");
+    assert.equal(breadcrumb.querySelector("img").alt, "");
+    breadcrumb.click();
+    assert.deepEqual(opened, [current.id]);
+
+    view.layoutObserver.callback([{contentRect: {width: 320}}]);
+    const title = root.querySelector(".ct-mobile-title");
+    assert.equal(title.hidden, false);
+    assert.equal(title.textContent, current.title);
+    assert.equal(title.querySelector("img")?.getAttribute("src"), "/emojis/folder/custom.png");
+    title.querySelector("img").dispatchEvent(new window.Event("error"));
+    assert.ok(title.querySelector('svg[aria-hidden="true"] > use[href="#iconFile"]'));
+
+    current.icon = "1f4da";
+    await store.refresh();
+    assert.equal(title.querySelector(".ct-tree-icon")?.textContent, String.fromCodePoint(0x1f4da));
+    root.querySelector(".ct-tree-toggle").click();
+    assert.equal(title.querySelector(".ct-tree-icon"), null);
+});
+
 test("desktop Dock preserves internal card and tree clicks while allowing outside clicks to close it", async t => {
     const folder = doc("folder", "/folder.sy", "父文档", 1);
     const child = doc("child", "/folder/child.sy", "子文档");
@@ -162,6 +221,77 @@ test("card menus open by button and desktop right-click and create under the sel
     assert.deepEqual(requests, [{notebook: "box", path: "/????/???", parentID: "leaf"}]);
     assert.equal(store.selection.id, "leaf");
     assert.deepEqual(opened, ["new-child"]);
+});
+
+test("card menus expose rename, confirmed delete action and the native document menu", async t => {
+    const target = doc("target", "/target.sy", "目标文档");
+    const calls = [];
+    let pendingNativeMenu = false;
+    let nativeMenuOpened = false;
+    const actions = {
+        open() {},
+        rename: value => calls.push(["rename", value.id]),
+        delete: value => calls.push(["delete", value.id]),
+        async nativeMenu(value, position) {
+            calls.push(["native", value.id, position]);
+            pendingNativeMenu = true;
+            await Promise.resolve();
+            nativeMenuOpened = pendingNativeMenu;
+        },
+    };
+    const {store, root} = mount(t, {"/": [target]}, "tab", {}, actions);
+    await store.start();
+
+    const menu = root.querySelector(".ct-context-menu");
+    const trigger = root.querySelector(".ct-card-menu");
+    trigger.click();
+    assert.deepEqual([...menu.querySelectorAll("[role=menuitem]")].map(item => item.dataset.menuAction), [
+        "create-child", "rename", "delete", "native-menu",
+    ]);
+    menu.querySelector('[data-menu-action="rename"]').click();
+    assert.deepEqual(calls, [["rename", "target"]]);
+
+    trigger.click();
+    menu.querySelector('[data-menu-action="delete"]').click();
+    assert.deepEqual(calls.at(-1), ["delete", "target"]);
+
+    // The host treats this click as outside its own menu and cancels any pending publication.
+    window.addEventListener("click", () => { pendingNativeMenu = false; });
+    trigger.click();
+    menu.querySelector('[data-menu-action="native-menu"]').dispatchEvent(new window.MouseEvent("click", {
+        bubbles: true, clientX: 41, clientY: 73,
+    }));
+    await Promise.resolve();
+    assert.deepEqual(calls.at(-1), ["native", "target", {x: 41, y: 73}]);
+    assert.equal(menu.hidden, true);
+    assert.equal(nativeMenuOpened, true);
+});
+
+test("card density toggles persistently and updates the card presentation", async t => {
+    const {store, root} = mount(t, {"/": [doc("one", "/one.sy", "One")]});
+    await store.start();
+    assert.equal(root.dataset.cardDensity, "standard");
+    root.querySelector(".ct-density-toggle").click();
+    assert.equal(store.cardDensity, "compact");
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(root.style.getPropertyValue("--ct-card-height"), "180px");
+    assert.equal(root.hasAttribute("data-short-cards"), true);
+});
+
+test("compact locating stays in the More menu on mobile", async t => {
+    const located = [];
+    const mobile = mount(t, {"/": [doc("two", "/two.sy", "Two")]}, "mobile", {}, {
+        open() {}, locate() { located.push(true); },
+    });
+    await mobile.store.start();
+    mobile.view.layoutObserver.callback([{contentRect: {width: 320}}]);
+    assert.equal(mobile.root.querySelector(".ct-locate-current").hidden, true);
+    mobile.root.querySelector(".ct-more-toggle").click();
+    mobile.root.querySelector('[data-density="compact"]').click();
+    assert.equal(mobile.store.cardDensity, "compact");
+    mobile.root.querySelector(".ct-more-toggle").click();
+    mobile.root.querySelector(".ct-locate-current-mobile").click();
+    assert.deepEqual(located, [true]);
 });
 
 test("card modification dates show padded local hours and minutes", async t => {

@@ -58,9 +58,21 @@ export class KernelAPI {
         return this.post("/api/filetree/getHPathByID", {id}, signal);
     }
 
+    async blockInfo(id, signal) {
+        return this.post("/api/block/getBlockInfo", {id}, signal);
+    }
+
     async createDoc(notebook, path, markdown = "", parentID = "", signal) {
         const body = {notebook, path, markdown};
         if (parentID) body.parentID = parentID;
         return this.post("/api/filetree/createDocWithMd", body, signal);
+    }
+
+    async renameDoc(notebook, path, title, signal) {
+        return this.post("/api/filetree/renameDoc", {notebook, path, title}, signal);
+    }
+
+    async removeDoc(notebook, path, signal) {
+        return this.post("/api/filetree/removeDoc", {notebook, path}, signal);
     }
 }

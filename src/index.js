@@ -1,4 +1,4 @@
-import {Plugin, Setting, Dialog, getFrontend, openMobileFileById, openTab, showMessage} from "siyuan";
+import {Plugin, Setting, Dialog, confirm, getActiveEditor, getFrontend, openDocTreeMenu, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
 import {CardTreeStore, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE} from "./store.js";
 import {CardTreeView} from "./view.js";
@@ -19,6 +19,8 @@ export default class CardTreePlugin extends Plugin {
     async onload() {
         this.views = new Map();
         this.disposed = false;
+        this.pendingLocate = null;
+        this.storeStartPromise = null;
         this.pendingSettings = null;
         this.writeQueue = Promise.resolve();
         this.frontend = getFrontend();
@@ -145,6 +147,7 @@ export default class CardTreePlugin extends Plugin {
         });
         this.addTopBar({icon: "iconFiles", title: "打开卡片文档树", position: "right", callback: () => this.openWorkspace()});
         this.addCommand({langKey: "openCardTree", langText: "打开卡片文档树", callback: () => this.openWorkspace()});
+        this.addCommand({langKey: "locateCurrentDocument", langText: "定位当前文档", callback: () => this.locateCurrentDocument()});
         this.onNativeClick = event => {
             if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !this.views.size) return;
             const selection = nativeTreeSelection(event.target);
@@ -197,13 +200,102 @@ export default class CardTreePlugin extends Plugin {
 
     mount(root, host) {
         if (!root || this.disposed || this.views.has(root)) return;
-        const view = new CardTreeView(root, this.store, {
+        let view;
+        view = new CardTreeView(root, this.store, {
             open: id => this.openDocument(id),
             workspace: () => this.openWorkspace(),
             settings: () => this.openSetting(),
+            locate: () => this.locateCurrentDocument(view),
+            rename: doc => this.renameDocument(doc),
+            delete: doc => this.confirmDeleteDocument(doc),
+            nativeMenu: typeof openDocTreeMenu === "function" ? async (doc, position) => {
+                const opened = await openDocTreeMenu({
+                    position,
+                    items: [{notebookId: doc.notebookId, id: doc.id}],
+                });
+                if (!opened) showMessage("暂时无法打开思源原生文档菜单", 3500, "error");
+            } : undefined,
         }, host, this.mobile);
         this.views.set(root, view);
-        this.store.start();
+        this.storeStartPromise ||= this.store.start();
+        if (this.pendingLocate) {
+            const pending = this.pendingLocate;
+            this.pendingLocate = null;
+            Promise.resolve(this.storeStartPromise).then(() => this.revealDocument(pending, view));
+        }
+    }
+
+    async locateCurrentDocument(view) {
+        const protyle = getActiveEditor(false)?.protyle;
+        const target = {id: protyle?.block?.rootID, notebookId: protyle?.notebookId};
+        if (!target.id) {
+            showMessage("当前没有打开的文档", 2500, "info");
+            return;
+        }
+        view ||= this.views.values().next().value;
+        if (!view) {
+            this.pendingLocate = target;
+            this.openWorkspace();
+            return;
+        }
+        await this.revealDocument(target, view);
+    }
+
+    async revealDocument(target, view) {
+        try {
+            await (this.storeStartPromise || this.store.start());
+            const doc = await this.store.locateDocument(target.id, target.notebookId);
+            if (!doc) {
+                showMessage("当前文档不在已打开或已解锁的笔记本中", 3500, "info");
+                return;
+            }
+            view?.focusCard(doc);
+        } catch (error) {
+            showMessage("定位当前文档失败：" + error.message, 5000, "error");
+        }
+    }
+
+    renameDocument(doc) {
+        let pending = false;
+        openInputDialog({
+            title: "重命名文档",
+            value: doc.title || "",
+            confirmText: "重命名",
+            onConfirm: async (value, dialog) => {
+                const title = String(value || "").trim();
+                if (pending || !title || title === doc.title) return;
+                pending = true;
+                try {
+                    await this.store.renameDocument(doc, title);
+                    dialog.destroy();
+                    showMessage("文档已重命名", 2500, "info");
+                } catch (error) {
+                    showMessage("重命名失败：" + error.message, 5000, "error");
+                } finally {
+                    pending = false;
+                }
+            },
+        });
+    }
+
+    confirmDeleteDocument(doc) {
+        const title = document.createElement("span");
+        title.textContent = doc.title || "未命名文档";
+        confirm(
+            "确认删除文档",
+            `确定删除「${title.innerHTML}」及其所有子文档吗？`,
+            async () => {
+                try {
+                    await this.store.deleteDocument(doc);
+                    showMessage("文档已删除", 2500, "info");
+                } catch (error) {
+                    showMessage("删除失败：" + error.message, 5000, "error");
+                    return false;
+                }
+            },
+            undefined,
+            true,
+        );
     }
 
     unmount(root) {

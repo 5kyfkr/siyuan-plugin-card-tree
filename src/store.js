@@ -46,6 +46,7 @@ export class CardTreeStore {
         this.activePreviews = 0;
         this.previewEpoch = 0;
         this.sort = ["tree", "updated", "title"].includes(settings.sort) ? settings.sort : "tree";
+        this.cardDensity = settings.cardDensity === "compact" ? "compact" : "standard";
         this.cardHeight = normalizeCardHeight(settings.cardHeight);
         this.compactCardHeight = normalizeCardHeight(settings.compactCardHeight, DEFAULT_COMPACT_CARD_HEIGHT);
         this.cardBorderEnabled = settings.cardBorderEnabled === true;
@@ -84,6 +85,7 @@ export class CardTreeStore {
             selection: this.selection || (!this.started ? this.restored : null) || null,
             expanded: [...this.expanded].slice(-300),
             sort: this.sort,
+            cardDensity: this.cardDensity,
             cardHeight: this.cardHeight,
             compactCardHeight: this.compactCardHeight,
             cardBorderEnabled: this.cardBorderEnabled,
@@ -156,6 +158,16 @@ export class CardTreeStore {
         this.loading = true;
         this.save();
         this.emit(refresh ? {} : {selection: true});
+        const key = documentKey(selection.notebookId, selection.path);
+        if (selection.id && !this.documents.has(key)) {
+            this.loadBranch(selection.notebookId, parentPath(selection.path)).then(() => {
+                const current = this.documents.get(key);
+                if (generation !== this.generation || !current || this.selection?.id !== current.id) return;
+                Object.assign(this.selection, this.documentSelection(current));
+                this.save();
+                this.emit({context: true});
+            }, () => {});
+        }
         try {
             const docs = await this.loadBranch(selection.notebookId, selection.path);
             if (generation !== this.generation || this.disposed) return;
@@ -285,6 +297,13 @@ export class CardTreeStore {
         this.emit({cards: true});
     }
 
+    setCardDensity(density) {
+        if (!["standard", "compact"].includes(density) || density === this.cardDensity) return;
+        this.cardDensity = density;
+        this.save();
+        this.emit({settings: true});
+    }
+
     setCardHeight(value, compact = false) {
         const key = compact ? "compactCardHeight" : "cardHeight";
         const fallback = compact ? DEFAULT_COMPACT_CARD_HEIGHT : DEFAULT_CARD_HEIGHT;
@@ -326,6 +345,87 @@ export class CardTreeStore {
         this.save();
     }
 
+    async locateDocument(id, notebookId) {
+        if (!id || typeof this.api.blockInfo !== "function") return null;
+        const info = await this.api.blockInfo(id, this.controller.signal);
+        const targetNotebookId = info?.box || notebookId;
+        const path = info?.path;
+        const notebook = this.notebooks.find(item => item.id === targetNotebookId);
+        if (!notebook || typeof path !== "string" || !path.endsWith(".sy")) return null;
+
+        const targetParentPath = parentPath(path);
+        const ancestors = [];
+        for (let current = targetParentPath; current !== "/"; current = parentPath(current)) ancestors.unshift(current);
+
+        this.expanded.add(documentKey(targetNotebookId, "/"));
+        let branchPath = "/";
+        for (const ancestorPath of ancestors) {
+            const docs = await this.loadBranch(targetNotebookId, branchPath, true);
+            const ancestor = docs.find(doc => doc.path === ancestorPath);
+            if (!ancestor) return null;
+            this.expanded.add(documentKey(targetNotebookId, ancestor.path));
+            branchPath = ancestor.path;
+        }
+
+        const siblings = await this.loadBranch(targetNotebookId, targetParentPath, true);
+        const target = siblings.find(doc => doc.id === id);
+        if (!target) return null;
+        const parent = targetParentPath === "/" ? null : this.documents.get(documentKey(targetNotebookId, targetParentPath));
+        this.save();
+        await this.select(parent ? this.documentSelection(parent) : this.notebookSelection(notebook));
+        return target;
+    }
+
+    async renameDocument(doc, title) {
+        const name = String(title || "").trim();
+        if (this.disposed || !doc?.id || !name || name === doc.title) return false;
+        await this.api.renameDoc(doc.notebookId, doc.path, name);
+        if (!this.disposed) await this.refresh();
+        return true;
+    }
+
+    async deleteDocument(doc) {
+        if (this.disposed || !doc?.id) return false;
+        await this.api.removeDoc(doc.notebookId, doc.path);
+        if (!this.disposed) {
+            this.clearExpandedSubtree(doc.notebookId, doc.path);
+            await this.refresh();
+        }
+        return true;
+    }
+
+    clearExpandedSubtree(notebookId, path, save = true) {
+        const prefix = `${notebookId}:`;
+        let changed = false;
+        for (const key of this.expanded) {
+            if (!key.startsWith(prefix)) continue;
+            if (this.isPathWithin(key.slice(prefix.length), path)) {
+                this.expanded.delete(key);
+                changed = true;
+            }
+        }
+        if (changed && save) this.save();
+    }
+
+    isPathWithin(path, ancestor) {
+        for (let current = path; current && current !== "/"; current = parentPath(current)) {
+            if (current === ancestor) return true;
+        }
+        return false;
+    }
+
+    async survivingSelection(selection, signal) {
+        let path = parentPath(selection.path);
+        while (path !== "/") {
+            const docs = await this.api.children(selection.notebookId, parentPath(path), signal);
+            const parent = docs.find(doc => doc.path === path);
+            if (parent) return this.documentSelection(parent);
+            path = parentPath(path);
+        }
+        const notebook = this.notebooks.find(item => item.id === selection.notebookId);
+        return notebook ? this.notebookSelection(notebook) : {...selection, path: "/", id: ""};
+    }
+
     visibleCards(query = "", sort = this.sort) {
         const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
         const cards = this.cards.filter(doc => terms.every(term => doc.title.toLocaleLowerCase().includes(term)));
@@ -360,11 +460,11 @@ export class CardTreeStore {
         }
     }
 
-    async refresh() {
-        const selection = this.selection;
-        this.generation++;
+    async refresh(selection = this.selection) {
+        const generation = ++this.generation;
         this.controller.abort();
         this.controller = new AbortController();
+        const signal = this.controller.signal;
         this.previewEpoch++;
         this.branches.clear();
         this.branchRequests.clear();
@@ -376,9 +476,27 @@ export class CardTreeStore {
         this.loading = true;
         this.emit();
         try {
-            const signal = this.controller.signal;
+            if (selection?.id && typeof this.api.blockInfo === "function") {
+                try {
+                    const info = await this.api.blockInfo(selection.id, signal);
+                    if (signal.aborted || generation !== this.generation || this.disposed) return;
+                    if (info?.path && info.path.endsWith(".sy")) {
+                        if (info.path !== selection.path) this.clearExpandedSubtree(selection.notebookId, selection.path, false);
+                        selection = {...selection, notebookId: info.box || selection.notebookId, path: info.path};
+                    } else {
+                        throw new Error("无法读取文档路径");
+                    }
+                } catch (error) {
+                    if (signal.aborted || generation !== this.generation || this.disposed) return;
+                    const siblings = await this.api.children(selection.notebookId, parentPath(selection.path), signal);
+                    const current = siblings.find(doc => doc.id === selection.id);
+                    selection = current ? this.documentSelection(current) : await this.survivingSelection(selection, signal);
+                }
+            }
+            if (signal.aborted || generation !== this.generation || this.disposed) return;
+            this.selection = selection;
             const notebooks = await this.api.notebooks(signal);
-            if (signal.aborted || this.disposed) return;
+            if (signal.aborted || generation !== this.generation || this.disposed) return;
             this.notebooks = notebooks;
             const notebook = notebooks.find(item => item.id === selection?.notebookId) || notebooks[0];
             if (notebook) {
@@ -388,7 +506,7 @@ export class CardTreeStore {
             else { this.selection = null; this.cards = []; this.loading = false; this.emit(); }
             await this.loadExpanded();
         } catch (error) {
-            if (this.disposed) return;
+            if (signal.aborted || generation !== this.generation || this.disposed) return;
             this.error = error.message;
             this.loading = false;
             this.emit();

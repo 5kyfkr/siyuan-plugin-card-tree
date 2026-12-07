@@ -6,8 +6,9 @@ import {JSDOM} from "jsdom";
 
 const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: false, format: "cjs", external: ["siyuan"]});
 
-async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>")) {
-    const calls = {docks: [], tabs: [], documents: [], dialogs: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
+    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+    let activeEditor = null;
     class EventBus {
         listeners = new Map();
         on(type, callback) {
@@ -23,7 +24,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         addTab(options) { calls.tabs.push(options); }
         addDock(options) { calls.docks.push(options); }
         addTopBar() {}
-        addCommand() {}
+        addCommand(options) { calls.commands.push(options); }
         openSetting() { calls.settingsOpened++; }
         eventBus = new EventBus();
     }
@@ -44,6 +45,13 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
             addItem(item) { this.items.push(item); }
         },
         getFrontend: () => frontend,
+        getActiveEditor: () => activeEditor,
+        openInputDialog: options => calls.inputDialogs.push(options),
+        confirm: (...args) => calls.confirmations.push(args),
+        openDocTreeMenu: supportsNativeMenu ? async options => {
+            calls.nativeMenus.push(options);
+            return true;
+        } : undefined,
         openTab: options => {
             if (options.custom) calls.workspaces.push(options);
             else calls.documents.push({host: "desktop", id: options.doc?.id, position: options.position});
@@ -72,7 +80,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     };
     await plugin.onload();
     plugin.store.start = () => {};
-    return {plugin, calls, dom};
+    return {plugin, calls, dom, setActiveEditor: value => { activeEditor = value; }};
 }
 
 test("mobile clients open a workspace and documents without calling the desktop tab API", async t => {
@@ -132,6 +140,61 @@ test("docks use the frontend layout and update their own font size immediately",
         calls.docks[0].destroy.call({element});
         assert.equal(element.hasAttribute("data-compact-layout"), false);
     }
+});
+
+test("current-document locate, rename, delete confirmation and native-menu actions use SiYuan APIs", async t => {
+    const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+
+    assert.ok(calls.commands.some(command => command.langKey === "locateCurrentDocument"));
+    setActiveEditor({protyle: {block: {rootID: "doc-id"}, notebookId: "box"}});
+    const located = [];
+    const target = {id: "doc-id", notebookId: "box", path: "/doc.sy", title: "文档"};
+    plugin.store.locateDocument = async (id, notebookId) => {
+        assert.equal(id, "doc-id");
+        assert.equal(notebookId, "box");
+        return target;
+    };
+    await plugin.locateCurrentDocument({focusCard: doc => located.push(doc)});
+    assert.deepEqual(located, [target]);
+
+    const renamed = [];
+    plugin.store.renameDocument = async (doc, title) => renamed.push([doc.id, title]);
+    plugin.renameDocument(target);
+    const input = calls.inputDialogs.at(-1);
+    assert.equal(input.value, "文档");
+    let dialogDestroyed = false;
+    await input.onConfirm(" 新标题 ", {destroy() { dialogDestroyed = true; }});
+    assert.deepEqual(renamed, [["doc-id", "新标题"]]);
+    assert.equal(dialogDestroyed, true);
+
+    const deleted = [];
+    plugin.store.deleteDocument = async doc => deleted.push(doc.id);
+    plugin.confirmDeleteDocument(target);
+    const confirmation = calls.confirmations.at(-1);
+    assert.match(confirmation[1], /「文档」及其所有子文档/);
+    assert.deepEqual(deleted, []);
+    assert.equal(confirmation[4], true);
+    await confirmation[2]();
+    assert.deepEqual(deleted, ["doc-id"]);
+
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "dock");
+    await plugin.views.get(root).actions.nativeMenu(target, {x: 24, y: 48});
+    const nativeMenu = calls.nativeMenus.at(-1);
+    assert.deepEqual([nativeMenu.position.x, nativeMenu.position.y], [24, 48]);
+    assert.deepEqual(Array.from(nativeMenu.items, item => `${item.notebookId}:${item.id}`), ["box:doc-id"]);
+});
+
+test("document operations remain available on hosts without the native menu API", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {}, undefined, false);
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "dock");
+    const {actions} = plugin.views.get(root);
+    assert.equal(actions.nativeMenu, undefined);
+    assert.equal(typeof actions.rename, "function");
+    assert.equal(typeof actions.delete, "function");
 });
 
 test("desktop and compact card heights save independently from settings", async t => {

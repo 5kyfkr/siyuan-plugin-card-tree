@@ -57,6 +57,17 @@ test("card height is persisted and clamped to the supported range", () => {
     assert.equal(new CardTreeStore(fakeAPI(), saved.at(-1)).cardHeight, 100);
 });
 
+test("card density persists and rejects unknown modes", () => {
+    const saved = [];
+    const store = new CardTreeStore(fakeAPI(), {}, data => saved.push(data));
+    store.setCardDensity("compact");
+    assert.equal(store.cardDensity, "compact");
+    assert.equal(saved.at(-1).cardDensity, "compact");
+    assert.equal(new CardTreeStore(fakeAPI(), saved.at(-1)).cardDensity, "compact");
+    store.setCardDensity("dense");
+    assert.equal(store.cardDensity, "compact");
+});
+
 test("card views save independently and migrate the old shared timeline preference", () => {
     const api = fakeAPI();
     const saved = [];
@@ -94,4 +105,73 @@ test("creating a child document refreshes its parent branch", async () => {
     assert.equal(api.created[0].parentID, "a");
     assert.equal(created.id, "new-child");
     assert.equal(store.branches.get("box:/a.sy").length, 1);
+});
+
+test("locating a document loads and expands only its ancestor branches", async () => {
+    const api = fakeAPI();
+    api.blockInfo = async id => id === "a1" ? {box: "box", path: "/a/a1.sy"} : null;
+    const store = new CardTreeStore(api);
+    await store.start();
+
+    const target = await store.locateDocument("a1", "box");
+
+    assert.equal(target.id, "a1");
+    assert.equal(store.selection.id, "a");
+    assert.deepEqual(store.cards.map(doc => doc.id), ["a1"]);
+    assert.equal(store.expanded.has("box:/"), true);
+    assert.equal(store.expanded.has("box:/a.sy"), true);
+});
+
+test("refresh keeps the selected document by ID after it is renamed", async () => {
+    const api = fakeAPI();
+    const originalChildren = api.children.bind(api);
+    let renamed = false;
+    api.children = async (notebook, path, signal) => {
+        if (!renamed) return originalChildren(notebook, path, signal);
+        if (path === "/") return [
+            {id: "a", notebookId: notebook, path: "/renamed.sy", title: "新项目", subFileCount: 1},
+            {id: "b", notebookId: notebook, path: "/b.sy", title: "读书", subFileCount: 0},
+        ];
+        if (path === "/renamed.sy") return [
+            {id: "a1", notebookId: notebook, path: "/renamed/a1.sy", title: "计划", subFileCount: 0},
+        ];
+        return [];
+    };
+    api.blockInfo = async id => id === "a" ? {box: "box", path: renamed ? "/renamed.sy" : "/a.sy"} : null;
+    api.renameDoc = async () => { renamed = true; };
+    const store = new CardTreeStore(api);
+    await store.start();
+    await store.select(store.documentSelection(store.cards[0]));
+
+    await store.renameDocument(store.documents.get("box:/a.sy"), "新项目");
+    await new Promise(setImmediate);
+
+    assert.equal(store.selection.id, "a");
+    assert.equal(store.selection.path, "/renamed.sy");
+    assert.equal(store.selection.title, "新项目");
+    assert.deepEqual(store.cards.map(doc => doc.id), ["a1"]);
+});
+
+test("deleting the selected document returns to the nearest surviving parent", async () => {
+    const api = fakeAPI();
+    const originalChildren = api.children.bind(api);
+    let deleted = false;
+    api.children = async (notebook, path, signal) => {
+        const docs = await originalChildren(notebook, path, signal);
+        return deleted && path === "/" ? docs.filter(doc => doc.id !== "a") : docs;
+    };
+    api.blockInfo = async id => {
+        if (deleted && id === "a") throw new Error("文档不存在");
+        return id === "a" ? {box: "box", path: "/a.sy"} : null;
+    };
+    api.removeDoc = async () => { deleted = true; };
+    const store = new CardTreeStore(api);
+    await store.start();
+    await store.select(store.documentSelection(store.cards[0]));
+
+    await store.deleteDocument(store.documents.get("box:/a.sy"));
+
+    assert.equal(store.selection.path, "/");
+    assert.equal(store.selection.id, "");
+    assert.deepEqual(store.cards.map(doc => doc.id), ["b"]);
 });
