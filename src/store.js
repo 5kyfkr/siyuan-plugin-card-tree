@@ -6,6 +6,8 @@ export const MIN_CARD_HEIGHT = 100;
 export const MAX_CARD_HEIGHT = 640;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 18;
+export const CARD_TITLE_LINES = ["auto", "1", "2", "3"];
+export const RECENT_DOC_LABELS = {viewedAt: "最近浏览", updated: "最近修改"};
 const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
 const DEFAULT_DESKTOP_FONT_SIZE = 13;
 const DEFAULT_MOBILE_FONT_SIZE = 12;
@@ -34,9 +36,13 @@ export class CardTreeStore {
         this.persist = persist;
         this.parse = parse;
         this.notebooks = [];
+        this.bookmarkGroups = Array.isArray(settings.bookmarkGroups)
+            ? settings.bookmarkGroups.filter(group => group?.id && typeof group.name === "string" && Array.isArray(group.docs))
+            : [];
         this.pinnedDocs = [];
         this.recentDocs = [];
         this.pinnedDocsSupported = false;
+        this.recentSort = settings.recentSort === "updated" ? "updated" : "viewedAt";
         this.selection = null;
         this.cards = [];
         this.branches = new Map();
@@ -46,6 +52,8 @@ export class CardTreeStore {
         this.treeSections = {
             pinned: settings.treeSections?.pinned !== false,
             recent: settings.treeSections?.recent !== false,
+            notebooks: settings.treeSections?.notebooks !== false,
+            bookmarks: settings.treeSections?.bookmarks !== false,
         };
         this.previews = new Map();
         this.previewRequests = new Map();
@@ -53,6 +61,7 @@ export class CardTreeStore {
         this.activePreviews = 0;
         this.previewEpoch = 0;
         this.sort = ["tree", "updated", "title"].includes(settings.sort) ? settings.sort : "tree";
+        this.cardTitleLines = CARD_TITLE_LINES.includes(settings.cardTitleLines) ? settings.cardTitleLines : "auto";
         this.cardDensity = settings.cardDensity === "compact" ? "compact" : "standard";
         this.cardHeight = normalizeCardHeight(settings.cardHeight);
         this.compactCardHeight = normalizeCardHeight(settings.compactCardHeight, DEFAULT_COMPACT_CARD_HEIGHT);
@@ -92,8 +101,11 @@ export class CardTreeStore {
             selection: this.selection || (!this.started ? this.restored : null) || null,
             expanded: [...this.expanded].slice(-300),
             treeSections: {...this.treeSections},
+            bookmarkGroups: this.bookmarkGroups,
+            recentSort: this.recentSort,
             sort: this.sort,
             cardDensity: this.cardDensity,
+            cardTitleLines: this.cardTitleLines,
             cardHeight: this.cardHeight,
             compactCardHeight: this.compactCardHeight,
             cardBorderEnabled: this.cardBorderEnabled,
@@ -138,7 +150,7 @@ export class CardTreeStore {
     async loadRecentDocs() {
         if (this.disposed || !this.api.recentDocs) return;
         const signal = this.controller.signal;
-        const request = this.api.recentDocs(signal);
+        const request = this.api.recentDocs(signal, this.recentSort);
         this.recentDocsRequest = request;
         try {
             const docs = await request;
@@ -154,7 +166,7 @@ export class CardTreeStore {
         const info = await this.api.blockInfo(doc.rootID, this.controller.signal);
         const notebook = this.notebooks.find(item => item.id === info?.box);
         if (!notebook || info.rootID !== doc.rootID || !info.path?.endsWith(".sy")) {
-            throw new Error("文档已不可用，请刷新最近浏览");
+            throw new Error("文档已不可用，请刷新最近文档");
         }
         return {id: doc.rootID, notebookId: notebook.id, path: info.path, title: info.rootTitle || doc.title};
     }
@@ -236,15 +248,127 @@ export class CardTreeStore {
         this.emit();
     }
 
+    bookmarkGroup(id) {
+        return this.bookmarkGroups.find(group => group.id === id);
+    }
+
+    bookmarkPath(id) {
+        const path = [];
+        const visited = new Set();
+        let group = this.bookmarkGroup(id);
+        while (group && !visited.has(group.id)) {
+            visited.add(group.id);
+            path.unshift(group);
+            group = this.bookmarkGroup(group.parentId);
+        }
+        return path;
+    }
+
+    bookmarkTargets(blockId) {
+        return this.bookmarkGroups.map(group => ({
+            id: group.id,
+            title: this.bookmarkPathTitle(group.id),
+            added: group.docs.includes(blockId),
+        }));
+    }
+
+    bookmarkPathTitle(id) {
+        return this.bookmarkPath(id).map(group => group.name).join(" / ");
+    }
+
+    bookmarkDescendants(id) {
+        const ids = new Set([id]);
+        for (const parent of ids) {
+            for (const group of this.bookmarkGroups) {
+                if (group.parentId === parent) ids.add(group.id);
+            }
+        }
+        return ids;
+    }
+
+    changeBookmarkGroups(groups) {
+        this.bookmarkGroups = groups;
+        this.save();
+        this.emit({bookmarks: true});
+    }
+
+    createBookmarkGroup(name, parentId = null) {
+        if (!name?.trim()) throw new Error("请输入分组名称");
+        const group = {
+            id: Array.from(window.crypto.getRandomValues(new Uint32Array(2)), value => value.toString(36)).join("-"),
+            parentId: this.bookmarkGroup(parentId)?.id ?? null,
+            name: name.trim(),
+            docs: [],
+        };
+        this.changeBookmarkGroups([...this.bookmarkGroups, group]);
+        return group;
+    }
+
+    updateBookmarkGroup(id, changes) {
+        const group = this.bookmarkGroup(id);
+        if (!group) return;
+        const groups = this.bookmarkGroups.map(entry => entry === group ? {...group, ...changes} : entry);
+        this.changeBookmarkGroups(groups);
+    }
+
+    moveBookmarkGroup(id, parentId) {
+        if (parentId && (!this.bookmarkGroup(parentId) || this.bookmarkDescendants(id).has(parentId))) return;
+        this.updateBookmarkGroup(id, {parentId});
+    }
+
+    removeBookmarkGroup(id) {
+        const removed = this.bookmarkDescendants(id);
+        this.changeBookmarkGroups(this.bookmarkGroups.filter(group => !removed.has(group.id)));
+    }
+
+    setBookmark(groupId, blockId, present) {
+        const group = this.bookmarkGroup(groupId);
+        // Keep the existing storage key: a document ID is also its root block ID.
+        if (!group || !blockId || group.docs.includes(blockId) === present) return;
+        const docs = present ? [...group.docs, blockId] : group.docs.filter(id => id !== blockId);
+        this.updateBookmarkGroup(groupId, {docs});
+    }
+
+    async loadBookmarkItems(group, signal) {
+        const items = [];
+        for (let offset = 0; offset < group.docs.length && !signal.aborted; offset += 12) {
+            const batch = await Promise.all(group.docs.slice(offset, offset + 12).map(async id => {
+                try {
+                    const info = await this.api.blockInfo(id, signal);
+                    const notebook = this.notebooks.find(item => item.id === info?.box);
+                    if (info?.rootID && notebook && info.path?.endsWith(".sy")) {
+                        const bookmarkBlock = id !== info.rootID;
+                        return {id, notebookId: notebook.id, path: info.path, title: info.rootTitle || "未命名文档",
+                            icon: bookmarkBlock ? "" : info.rootIcon, bookmarkBlock};
+                    }
+                } catch (error) {
+                    if (signal.aborted) throw error;
+                }
+                return {id, title: "书签暂不可用", unavailable: true};
+            }));
+            items.push(...batch);
+        }
+        return items;
+    }
+
     toggleTreeSection(section) {
         this.treeSections[section] = !this.treeSections[section];
         this.save();
         this.emit({treeSections: true});
     }
 
+    async setRecentSort(sort) {
+        if (!Object.hasOwn(RECENT_DOC_LABELS, sort) || sort === this.recentSort) return;
+        this.recentSort = sort;
+        this.recentDocs = [];
+        this.save();
+        this.emit({recent: true});
+        await this.loadRecentDocs();
+    }
+
     collapseTree() {
         this.expanded.clear();
-        this.treeSections = {pinned: false, recent: false};
+        for (const name of Object.keys(this.treeSections)) this.treeSections[name] = false;
         this.save();
         this.emit({tree: true, treeSections: true});
     }
@@ -291,8 +415,10 @@ export class CardTreeStore {
         while (!this.disposed && this.activePreviews < 4 && this.previewQueue.length) {
             const job = this.previewQueue.shift();
             if (job.signal.aborted || job.epoch !== this.previewEpoch) continue;
-            // Skip previews queued for a branch the user has already left.
-            if (!this.cards.some(doc => this.previewKey(doc) === job.key)) {
+            const stillListed = job.doc.bookmarkReference
+                ? this.bookmarkGroups.some(group => group.docs.includes(job.doc.id))
+                : this.cards.some(doc => this.previewKey(doc) === job.key);
+            if (!stillListed) {
                 this.previewRequests.delete(job.key);
                 continue;
             }
@@ -316,26 +442,35 @@ export class CardTreeStore {
         this.hydrate(doc);
     }
 
-    async createChild(doc, title) {
+    async createChild(doc, title, folder = false) {
         const name = String(title || "").trim();
-        if (!doc?.id || !name) throw new Error("请输入子笔记名称");
+        if (!doc?.notebookId || !name) throw new Error("请输入文档名称");
         const safeName = name.replaceAll("/", "／");
-        const parentHPath = typeof this.api.hPath === "function"
+        const parentHPath = doc.id && typeof this.api.hPath === "function"
             ? await this.api.hPath(doc.id, this.controller.signal)
             : this.hPathFromDocuments(doc);
         const basePath = String(parentHPath || this.hPathFromDocuments(doc) || "/").replace(/\/+$/, "") || "/";
         const createPath = basePath === "/" ? `/${safeName}` : `${basePath}/${safeName}`;
         const id = await this.api.createDoc(doc.notebookId, createPath, "", doc.id, this.controller.signal);
+        let folderError;
+        if (folder) {
+            try { await this.api.markFolder(id, this.controller.signal); }
+            catch (error) { folderError = error; }
+        }
         const branchKey = documentKey(doc.notebookId, doc.path);
         this.branches.delete(branchKey);
         const children = await this.loadBranch(doc.notebookId, doc.path, true);
-        const created = children.find(item => item.id === id) || children.find(item => item.title === name || item.title === safeName);
+        const created = children.find(item => item.id === id);
+        if (created && folder && !folderError) created.folder = true;
+        const parent = this.documents.get(branchKey);
+        if (parent) parent.subFileCount = children.length;
         this.emit({tree: true});
         if (this.selection && documentKey(this.selection.notebookId, this.selection.path) === branchKey) {
             this.cards = children;
             this.emit({cards: true});
         }
-        return created || {id, notebookId: doc.notebookId, title: safeName, path: `${doc.path.replace(/\/$/, "")}/${safeName}.sy`, subFileCount: 0};
+        if (folderError) throw new Error("文档已创建，目录标记保存失败：" + folderError.message);
+        return created || {id, folder, notebookId: doc.notebookId, title: safeName, path: `${doc.path === "/" ? "" : doc.path.replace(/\.sy$/, "")}/${id}.sy`, subFileCount: 0};
     }
 
     hPathFromDocuments(doc) {
@@ -394,6 +529,13 @@ export class CardTreeStore {
         const next = normalizeFontSize(value, this[key]);
         if (next === this[key]) return;
         this[key] = next;
+        this.save();
+        this.emit({settings: true});
+    }
+
+    setCardTitleLines(value) {
+        if (!CARD_TITLE_LINES.includes(value) || this.cardTitleLines === value) return;
+        this.cardTitleLines = value;
         this.save();
         this.emit({settings: true});
     }
@@ -494,9 +636,9 @@ export class CardTreeStore {
         return notebook ? this.notebookSelection(notebook) : {...selection, path: "/", id: ""};
     }
 
-    visibleCards(query = "", sort = this.sort) {
+    visibleCards(query = "", sort = this.sort, source = this.cards) {
         const terms = query.toLocaleLowerCase().trim().split(/\s+/).filter(Boolean);
-        const cards = this.cards.filter(doc => terms.every(term => doc.title.toLocaleLowerCase().includes(term)));
+        const cards = source.filter(doc => terms.every(term => doc.title.toLocaleLowerCase().includes(term)));
         if (sort === "updated") {
             cards.sort((a, b) => {
                 const first = documentUpdateTime(a) ?? Number.MIN_SAFE_INTEGER;
@@ -581,6 +723,7 @@ export class CardTreeStore {
             this.emit();
         }
         await sections;
+        if (!signal.aborted) this.emit({bookmarkRefresh: true});
     }
 
     dispose() {

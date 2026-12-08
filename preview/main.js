@@ -25,15 +25,24 @@ const branches = {
 const api = {
     async notebooks() { return [{id: "b1", name: "个人知识库", subFileCount: entries.length}]; },
     async children(notebook, path) { return branches[path] || []; },
-    async preview(doc) { return {content: `<p>${doc.excerpt || "这篇笔记正在形成中。"}</p><p>这是正文摘要的第二行，卡片会按需请求真实文档内容。</p>`}; },
+    async blockInfo(id) {
+        const doc = entries.find(entry => entry.id === id) || (id === "paragraph-1" && entries[0]);
+        return doc ? {box: doc.notebookId, path: doc.path, rootID: doc.id, rootTitle: doc.title} : null;
+    },
+    async preview(doc) {
+        if (doc.bookmarkBlock) return {content: "<p>每个季度末复盘一次，记录已完成的目标和下一步行动。</p>"};
+        const sample = entries.find(entry => entry.id === doc.id);
+        return {content: `<p>${sample?.excerpt || "这篇笔记正在形成中。"}</p><p>这是正文摘要的第二行，卡片会按需请求真实文档内容。</p>`};
+    },
 };
 const root = document.querySelector("#app");
-const store = new CardTreeStore(api);
+const store = new CardTreeStore(api, {bookmarkGroups: [{id: "reading-list", name: "示例书签", parentId: null, docs: ["p-2", "paragraph-1"]}]});
 const mode = new URLSearchParams(location.search).get("host");
 const host = mode === "dock" || mode === "mobile-dock" ? "dock" : mode === "mobile" ? "mobile" : "tab";
 const mobile = mode === "mobile" || mode === "mobile-dock";
 new CardTreeView(root, store, {
     open(id) { document.title = `已选择：${id}`; },
+    openBlock(id) { document.title = `已定位块：${id}`; },
     workspace() { location.search = mobile ? "?host=mobile" : ""; },
 }, host, mobile);
 store.start();

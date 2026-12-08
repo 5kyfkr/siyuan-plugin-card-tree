@@ -4,11 +4,12 @@ import "./check-assets.mjs";
 
 await mkdir("dist", {recursive: true});
 await rm("dist/LICENSE", {force: true});
+await rm("dist/THIRD-PARTY-NOTICES.txt", {force: true});
 await build({
     entryPoints: ["src/index.js"], outfile: "dist/index.js",
     bundle: true, format: "cjs", platform: "browser", target: "chrome120",
     external: ["siyuan"], footer: {js: "module.exports = module.exports.default;"},
-    legalComments: "none",
+    legalComments: "eof",
 });
 for (const file of ["plugin.json", "README.md", "icon.png", "preview.png"]) {
     await copyFile(file, `dist/${file}`);

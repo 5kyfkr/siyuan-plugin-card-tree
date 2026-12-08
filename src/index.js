@@ -1,6 +1,6 @@
 import {Plugin, Setting, Dialog, confirm, getActiveEditor, getFrontend, openDocTreeMenu, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
-import {CardTreeStore, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE} from "./store.js";
+import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, RECENT_DOC_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {nativeTreeSelection} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
@@ -107,6 +107,42 @@ export default class CardTreePlugin extends Plugin {
                 return controls;
             },
         });
+        this.setting.addItem({
+            title: "最近文档",
+            description: "使用思源的最近文档记录，按浏览时间或修改时间排列。",
+            createActionElement: () => {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.setAttribute("aria-label", "最近文档");
+                for (const [value, label] of Object.entries(RECENT_DOC_LABELS)) {
+                    const option = document.createElement("option");
+                    option.value = value;
+                    option.textContent = label;
+                    select.append(option);
+                }
+                select.value = this.store.recentSort;
+                select.addEventListener("change", () => this.store.setRecentSort(select.value));
+                return select;
+            },
+        });
+        this.setting.addItem({
+            title: "卡片标题行数",
+            description: "自动模式根据卡片密度和高度决定标题的最大行数。",
+            createActionElement: () => {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.setAttribute("aria-label", "卡片标题行数");
+                for (const value of CARD_TITLE_LINES) {
+                    const option = document.createElement("option");
+                    option.value = value;
+                    option.textContent = value === "auto" ? "自动" : value + " 行";
+                    select.append(option);
+                }
+                select.value = this.store.cardTitleLines;
+                select.addEventListener("change", () => this.store.setCardTitleLines(select.value));
+                return select;
+            },
+        });
         for (const mobile of [false, true]) {
             const title = mobile ? "移动端字号" : "桌面端字号";
             this.setting.addItem({
@@ -178,6 +214,8 @@ export default class CardTreePlugin extends Plugin {
         };
         this.eventBus.on("loaded-protyle-static", this.onRecentDoc);
         this.eventBus.on("switch-protyle", this.onRecentDoc);
+        this.onBlockMenu = ({detail}) => this.addBlockBookmarkMenu(detail);
+        this.eventBus.on("click-blockicon", this.onBlockMenu);
         this.eventBus.on("ws-main", this.onWS);
         this.eventBus.on("sync-end", this.onSync);
         this.eventBus.on("opened-notebook", this.onSync);
@@ -210,12 +248,16 @@ export default class CardTreePlugin extends Plugin {
         if (!root || this.disposed || this.views.has(root)) return;
         let view;
         view = new CardTreeView(root, this.store, {
-            open: id => this.openDocument(id),
+            open: (id, mainPane) => this.openDocument(id, mainPane),
+            openBlock: (id, mainPane) => this.openBookmarkBlock(id, mainPane),
             workspace: () => this.openWorkspace(),
             settings: () => this.openSetting(),
+            currentDocumentId: () => getActiveEditor(false)?.protyle?.block?.rootID,
+            confirmBookmarkGroupRemoval: remove => confirm("删除书签组", "将移除此组及下级分组的书签记录，不会删除原文档或块。", remove),
             locate: () => this.locateCurrentDocument(view),
             rename: doc => this.renameDocument(doc),
             delete: doc => this.confirmDeleteDocument(doc),
+            error: error => showMessage(error.message, 5000, "error"),
             menuError: error => showMessage("无法打开文档菜单：" + error.message, 3500, "error"),
             pin: async (doc, pinned) => {
                 try { await this.store.setPinned(doc, pinned); }
@@ -224,7 +266,7 @@ export default class CardTreePlugin extends Plugin {
             nativeMenu: typeof openDocTreeMenu === "function" ? async (doc, position) => {
                 const opened = await openDocTreeMenu({
                     position,
-                    items: [{notebookId: doc.notebookId, id: doc.id}],
+                    items: [{notebookId: doc.notebookId, id: doc.id || undefined}],
                 });
                 if (!opened) showMessage("暂时无法打开思源原生文档菜单", 3500, "error");
             } : undefined,
@@ -267,6 +309,40 @@ export default class CardTreePlugin extends Plugin {
         } catch (error) {
             showMessage("定位当前文档失败：" + error.message, 5000, "error");
         }
+    }
+
+    addBlockBookmarkMenu({menu, blockElements} = {}) {
+        if (this.disposed || blockElements?.length !== 1) return;
+        const id = blockElements[0]?.getAttribute("data-node-id");
+        if (!id || !menu) return;
+        const targets = this.store.bookmarkTargets(id);
+        const item = {id: "card-tree-add-block-bookmark", icon: "iconBookmark", label: "添加到书签组"};
+        if (targets.length) {
+            const label = document.createElement("span");
+            item.submenu = targets.map(group => {
+                // SiYuan's menu label accepts HTML; group names are plain text.
+                label.textContent = group.title;
+                return {label: label.innerHTML, icon: "iconFolder", disabled: group.added,
+                    click: () => { if (!this.disposed) this.store.setBookmark(group.id, id, true); }};
+            });
+        } else {
+            item.label += "…";
+            item.click = () => {
+                openInputDialog({
+                    title: "新建书签组并添加块",
+                    placeholder: "输入书签组名称",
+                    confirmText: "创建",
+                    onConfirm: (value, dialog) => {
+                        const name = value.trim();
+                        if (!name || this.disposed) return;
+                        this.store.setBookmark(this.store.createBookmarkGroup(name).id, id, true);
+                        if (!this.store.treeSections.bookmarks) this.store.toggleTreeSection("bookmarks");
+                        dialog.destroy();
+                    },
+                });
+            };
+        }
+        menu.addItem(item);
     }
 
     renameDocument(doc) {
@@ -344,15 +420,27 @@ export default class CardTreePlugin extends Plugin {
         });
     }
 
-    openDocument(id) {
+    async openBookmarkBlock(id, mainPane) {
+        const fold = await this.store.api.blockFold(id, this.store.controller.signal);
+        if (this.disposed) return;
+        // Follow native bookmark navigation: open folded blocks in focus mode.
+        const action = ["cb-get-hl"];
+        if (!fold?.isFolded) action.push("cb-get-context", "cb-get-rootscroll");
+        else if (this.mobile) action.push("cb-get-all");
+        return this.openDocument(id, mainPane, {action, zoomIn: Boolean(fold?.isFolded)});
+    }
+
+    openDocument(id, mainPane = false, blockOptions) {
         try {
             if (this.mobile) {
                 this.workspaceDialog?.destroy();
-                return openMobileFileById(this.app, id);
+                return blockOptions
+                    ? openMobileFileById(this.app, id, blockOptions.action, "start")
+                    : openMobileFileById(this.app, id);
             }
             if (this.frontend === "desktop-window") this.workspaceDialog?.destroy();
             const hasWorkspace = [...this.views.values()].some(view => view.root.dataset.host === "tab");
-            return openTab({app: this.app, doc: {id}, position: hasWorkspace ? "right" : undefined});
+            return openTab({app: this.app, doc: {id, ...blockOptions}, position: hasWorkspace && !mainPane ? "right" : undefined});
         } catch (error) {
             showMessage("打开笔记失败：" + error.message, 5000, "error");
         }
@@ -424,6 +512,7 @@ export default class CardTreePlugin extends Plugin {
         }
         document.removeEventListener("click", this.onNativeClick, true);
         if (this.onWS) this.eventBus.off("ws-main", this.onWS);
+        if (this.onBlockMenu) this.eventBus.off("click-blockicon", this.onBlockMenu);
         if (this.onRecentDoc) {
             this.eventBus.off("loaded-protyle-static", this.onRecentDoc);
             this.eventBus.off("switch-protyle", this.onRecentDoc);

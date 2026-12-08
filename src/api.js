@@ -1,3 +1,5 @@
+const FOLDER_ATTRIBUTE = "custom-nn-folder";
+
 export class KernelAPI {
     constructor(fetcher = globalThis.fetch.bind(globalThis)) {
         this.fetcher = fetcher;
@@ -35,8 +37,10 @@ export class KernelAPI {
         return (data?.notebooks || []).filter(item => item && !item.closed && !(item.encrypted && !item.unlocked));
     }
 
-    async recentDocs(signal) {
-        const docs = await this.post("/api/storage/getRecentDocs", {sortBy: "viewedAt"}, signal);
+    async recentDocs(signal, sortBy = "viewedAt") {
+        const docs = await this.post("/api/storage/getRecentDocs", {
+            sortBy: sortBy === "updated" ? "updated" : "viewedAt",
+        }, signal);
         return (docs || []).filter(doc => doc?.rootID).slice(0, 20);
     }
 
@@ -55,15 +59,29 @@ export class KernelAPI {
         const data = await this.post("/api/filetree/listDocsByPath", {
             notebook, path, maxListCount: 0, ignoreMaxListHint: true,
         }, signal);
-        return (data?.files || []).filter(Boolean).map(file => ({
+        const files = (data?.files || []).filter(Boolean);
+        if (!files.length) return [];
+        const ids = files.map(file => file.id);
+        // Keep ordinary branches usable on hosts where folder attributes cannot be read.
+        const attributes = await this.post("/api/attr/batchGetBlockAttrs", {ids}, signal).catch(error => {
+            if (signal?.aborted) throw error;
+            return {};
+        });
+        return files.map(file => ({
             ...file,
             notebookId: notebook,
             title: file.name || "未命名文档",
+            folder: attributes?.[file.id]?.[FOLDER_ATTRIBUTE] === "1",
             subFileCount: Number(file.subFileCount) || 0,
         }));
     }
 
     async preview(doc, signal) {
+        if (doc.bookmarkBlock) {
+            const data = await this.post("/api/block/getBlockDOM", {id: doc.id, notebook: doc.notebookId}, signal);
+            if (!data?.dom) throw new Error("块暂不可读取");
+            return {content: data.dom};
+        }
         return this.post("/api/filetree/getDoc", {
             id: doc.id, notebook: doc.notebookId,
             mode: 0, size: 12, includeDocInfo: false, highlight: false,
@@ -78,10 +96,18 @@ export class KernelAPI {
         return this.post("/api/block/getBlockInfo", {id}, signal);
     }
 
+    async blockFold(id, signal) {
+        return this.post("/api/block/checkBlockFold", {id}, signal);
+    }
+
     async createDoc(notebook, path, markdown = "", parentID = "", signal) {
         const body = {notebook, path, markdown};
         if (parentID) body.parentID = parentID;
         return this.post("/api/filetree/createDocWithMd", body, signal);
+    }
+
+    async markFolder(id, signal) {
+        await this.post("/api/attr/setBlockAttrs", {id, attrs: {[FOLDER_ATTRIBUTE]: "1"}}, signal);
     }
 
     async renameDoc(notebook, path, title, signal) {

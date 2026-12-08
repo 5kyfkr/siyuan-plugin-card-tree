@@ -6,7 +6,8 @@ test("document actions and location use the matching kernel endpoints", async ()
     const requests = [];
     const api = new KernelAPI(async (endpoint, options) => {
         requests.push({endpoint, body: JSON.parse(options.body)});
-        return {ok: true, async json() { return {code: 0, data: {box: "box", path: "/note.sy"}}; }};
+        const data = endpoint === "/api/storage/getRecentDocs" ? [] : {box: "box", path: "/note.sy"};
+        return {ok: true, async json() { return {code: 0, data}; }};
     });
 
     await api.blockInfo("doc-id");
@@ -14,6 +15,8 @@ test("document actions and location use the matching kernel endpoints", async ()
     await api.removeDoc("box", "/note.sy");
     await api.updatePinnedDoc("doc-id", true);
     await api.updatePinnedDoc("doc-id", false);
+    await api.recentDocs(undefined, "updated");
+    await api.recentDocs(undefined, "invalid");
 
     assert.deepEqual(requests, [
         {endpoint: "/api/block/getBlockInfo", body: {id: "doc-id"}},
@@ -21,5 +24,48 @@ test("document actions and location use the matching kernel endpoints", async ()
         {endpoint: "/api/filetree/removeDoc", body: {notebook: "box", path: "/note.sy"}},
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "pin"}},
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "unpin"}},
+        {endpoint: "/api/storage/getRecentDocs", body: {sortBy: "updated"}},
+        {endpoint: "/api/storage/getRecentDocs", body: {sortBy: "viewedAt"}},
+    ]);
+});
+
+test("folder metadata shares Folio's attribute and ordinary branches survive a read failure", async () => {
+    const requests = [];
+    let unavailable = false;
+    const api = new KernelAPI(async (endpoint, options) => {
+        const body = JSON.parse(options.body);
+        requests.push({endpoint, body});
+        const data = endpoint === "/api/filetree/listDocsByPath"
+            ? {files: [{id: "folder", name: "目录", subFileCount: 0}, {id: "doc", name: "文档"}]}
+            : {folder: {"custom-nn-folder": "1"}};
+        return {ok: true, async json() {
+            return {code: unavailable && endpoint === "/api/attr/batchGetBlockAttrs" ? -1 : 0, data};
+        }};
+    });
+    await api.markFolder("folder");
+    const docs = await api.children("box", "/");
+    assert.deepEqual(docs.map(item => [item.id, item.folder]), [["folder", true], ["doc", false]]);
+    assert.deepEqual(requests[0], {
+        endpoint: "/api/attr/setBlockAttrs", body: {id: "folder", attrs: {"custom-nn-folder": "1"}},
+    });
+    assert.deepEqual(requests[2], {
+        endpoint: "/api/attr/batchGetBlockAttrs", body: {ids: ["folder", "doc"]},
+    });
+    unavailable = true;
+    assert.equal((await api.children("box", "/")).length, 2);
+});
+
+test("block bookmarks preview and locate the exact block using read-only endpoints", async () => {
+    const requests = [];
+    const api = new KernelAPI(async (endpoint, options) => {
+        requests.push([endpoint, JSON.parse(options.body)]);
+        const data = endpoint.endsWith("getBlockDOM") ? {dom: "<p>目标块</p>"} : {isFolded: true};
+        return {ok: true, async json() { return {code: 0, data}; }};
+    });
+    assert.deepEqual(await api.preview({id: "block", notebookId: "box", bookmarkBlock: true}), {content: "<p>目标块</p>"});
+    assert.deepEqual(await api.blockFold("block"), {isFolded: true});
+    assert.deepEqual(requests, [
+        ["/api/block/getBlockDOM", {id: "block", notebook: "box"}],
+        ["/api/block/checkBlockFold", {id: "block"}],
     ]);
 });

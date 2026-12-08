@@ -61,7 +61,9 @@ test("tree nodes show notebook and document icons, with a fallback for invalid o
     assert.equal(treeRow("/").querySelector(".ct-tree-icon").textContent, "📚");
     assert.equal(treeIcon("emoji").textContent, "👩‍💻");
     assert.equal(root.querySelector('[data-doc-id="emoji"] .ct-card-title > .ct-tree-icon').textContent, "👩‍💻");
-    assert.ok(root.querySelector('[data-doc-id="missing"] .ct-card-title use[href="#iconFile"]'));
+    for (const id of ["missing", "invalid"]) {
+        assert.equal(root.querySelector(`[data-doc-id="${id}"] .ct-card-title`).childElementCount, 1);
+    }
     assert.equal(treeIcon("emoji").getAttribute("aria-hidden"), "true");
     assert.equal(treeIcon("custom").getAttribute("src"), "/emojis/%E7%9B%AE%E5%BD%95/%E6%96%87%E6%A1%A3%20%E5%9B%BE%E6%A0%87.svg");
     assert.equal(treeIcon("dynamic").getAttribute("src"), "/api/icon/getDynamicIcon?type=1&color=blue");
@@ -93,11 +95,21 @@ test("the sidebar uses kernel pins and recent documents and keeps its pin menu i
 
     const pinnedTitles = () => [...root.querySelectorAll(".ct-pinned-tree .ct-tree-text")].map(node => node.textContent);
     assert.deepEqual(pinnedTitles(), ["Other", "Parent"]);
+    root.querySelector('[data-tree-key="pin:other:box:/other.sy"] .ct-tree-text').click();
+    assert.deepEqual(opened, [other.id]);
+    assert.equal(store.selection.path, "/");
     root.querySelector('.ct-pinned-tree [aria-expanded="false"] .ct-tree-arrow').click();
     await new Promise(setImmediate);
     assert.deepEqual(pinnedTitles(), ["Other", "Parent", "Child"]);
+    const pinnedChild = root.querySelector('[data-tree-key="pin:parent:box:/parent/child.sy"]');
+    pinnedChild.querySelector(".ct-tree-text").click();
+    assert.deepEqual(opened, [other.id, child.id]);
+    assert.equal(store.selection.path, "/");
+    pinnedChild.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
+    assert.deepEqual(opened, [other.id, child.id, child.id]);
     const recent = root.querySelector(".ct-recent-row");
     assert.equal(recent.querySelector(".ct-tree-text").textContent, "Child");
+    opened.length = 0;
     recent.click();
     assert.deepEqual(opened, [child.id]);
 
@@ -139,7 +151,7 @@ test("recent documents open the shared context menu with their current notebook 
         return {box: target.notebookId, path: target.path, rootID: target.id, rootTitle: target.title};
     };
     await store.start();
-    assert.deepEqual([...root.querySelectorAll(".ct-tree-section-toggle")].map(node => node.textContent), ["最近浏览", "置顶文档"]);
+    assert.deepEqual([...root.querySelectorAll(".ct-tree-section-toggle")].map(node => node.textContent), ["最近浏览", "置顶文档", "书签", "笔记本"]);
 
     const row = root.querySelector(".ct-recent-row");
     const menu = root.querySelector(".ct-context-menu");
@@ -152,7 +164,7 @@ test("recent documents open the shared context menu with their current notebook 
     await new Promise(setImmediate);
     assert.equal(menu.hidden, false);
     assert.deepEqual([...menu.querySelectorAll("[data-menu-action]")].map(item => item.dataset.menuAction), [
-        "create-child", "unpin", "rename", "delete", "native-menu",
+        "create-child", "bookmark-add", "unpin", "rename", "delete", "native-menu",
     ]);
     menu.querySelector('[data-menu-action="delete"]').click();
     assert.deepEqual(calls, [["delete", {id: target.id, notebookId: target.notebookId, path: target.path, title: target.title}]]);
@@ -174,29 +186,32 @@ test("sidebar sections save their collapse states independently", async t => {
 
     const pinned = root.querySelector(".ct-pinned .ct-tree-section-toggle");
     const recent = root.querySelector(".ct-recent .ct-tree-section-toggle");
+    const notebooks = root.querySelector(".ct-notebooks .ct-tree-section-toggle");
     const assertOpen = (toggle, open) => {
         assert.equal(toggle.getAttribute("aria-expanded"), String(open));
-        assert.equal(toggle.nextElementSibling.hidden, !open);
+        assert.equal(toggle.closest("section").querySelector(".ct-scroll-area").hidden, !open);
     };
     assertOpen(pinned, true);
     assertOpen(recent, true);
     pinned.click();
     assertOpen(pinned, false);
     assertOpen(recent, true);
-    assert.deepEqual(settings.treeSections, {pinned: false, recent: true});
+    notebooks.click();
+    assertOpen(notebooks, false);
+    assert.deepEqual(settings.treeSections, {pinned: false, recent: true, bookmarks: true, notebooks: false});
 
     recent.click();
     pinned.click();
     assertOpen(pinned, true);
     assertOpen(recent, false);
     const restored = new CardTreeStore(store.api, settings);
-    assert.deepEqual(restored.treeSections, {pinned: true, recent: false});
+    assert.deepEqual(restored.treeSections, {pinned: true, recent: false, bookmarks: true, notebooks: false});
     restored.dispose();
 
     root.querySelector(".ct-collapse").click();
     assertOpen(pinned, false);
     assertOpen(recent, false);
-    assert.deepEqual(settings.treeSections, {pinned: false, recent: false});
+    assert.deepEqual(settings.treeSections, {pinned: false, recent: false, bookmarks: false, notebooks: false});
 });
 
 test("the toolbar shows the notebook icon in the breadcrumb and compact title", async t => {
@@ -375,7 +390,7 @@ test("card menus expose rename, confirmed delete action and the native document 
     const trigger = root.querySelector(".ct-card-menu");
     trigger.click();
     assert.deepEqual([...menu.querySelectorAll("[role=menuitem]")].map(item => item.dataset.menuAction), [
-        "create-child", "rename", "delete", "native-menu",
+        "create-child", "bookmark-add", "rename", "delete", "native-menu",
     ]);
     menu.querySelector('[data-menu-action="rename"]').click();
     assert.deepEqual(calls, [["rename", "target"]]);
@@ -685,7 +700,12 @@ test("mobile view switches preserve the card nodes, local filter and current bra
     root.querySelector(".ct-up").click();
     await new Promise(setImmediate);
     assert.equal(root.querySelector(".ct-mobile-title").textContent, "知识库");
-    assert.equal(root.querySelector(".ct-up").hidden, true);
+    const back = root.querySelector(".ct-up");
+    assert.equal(back.hidden, false);
+    assert.equal(back.getAttribute("aria-label"), "返回文档树");
+    back.click();
+    assert.equal(root.dataset.treeVisible, "true");
+    assert.equal(back.hidden, true);
     assert.equal(input.value, "");
     assert.equal(root.dataset.layout, "masonry");
 });
@@ -815,4 +835,255 @@ test("a desktop tab restores the view chosen for each width", async t => {
     assert.equal(root.querySelectorAll(".ct-timeline-group").length, 0);
     assert.equal(store.settings().wideCardLayout, "timeline");
     assert.equal(store.settings().narrowCardLayout, "masonry");
+});
+
+test("only notebook roots offer folder documents and ordinary documents still accept children", async t => {
+    const parent = doc("p", "/p.sy", "父文档", 1);
+    const branches = {"/": [parent], [parent.path]: [doc("old", "/p/old.sy", "原有子文档")]};
+    const opened = [];
+    const created = [];
+    const {store, root} = mount(t, branches, "dock", {}, {open: (...args) => opened.push(args)});
+    store.api.hPath = async id => {
+        assert.equal(id, parent.id);
+        return "/父文档";
+    };
+    store.api.createDoc = async (box, path, markdown, parentId) => {
+        const id = `created-${created.length}`;
+        created.push({box, path, markdown, parentId});
+        const destination = parentId ? parent.path : "/";
+        branches[destination].push(doc(id, `${parentId ? "/p" : ""}/${id}.sy`, path.split("/").at(-1)));
+        return id;
+    };
+    const marked = [];
+    store.api.markFolder = async id => marked.push(id);
+    await store.start();
+
+    const confirmTitle = async title => {
+        root.querySelector(".ct-create-dialog-input").value = title;
+        root.querySelector(".ct-create-confirm").click();
+        await new Promise(setImmediate);
+    };
+    const more = root.querySelector(".ct-more-toggle");
+    const createFolder = root.querySelector(".ct-create-folder");
+    more.click();
+    assert.equal(createFolder.hidden, false);
+    root.querySelector('[data-doc-id="p"] .ct-card-menu').click();
+    assert.equal(root.querySelector('[data-menu-action="create-child"]').textContent, "新建子文档");
+    assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
+    root.querySelector(".ct-tree-toggle").click();
+    root.querySelector('[data-tree-key="box:/"] .ct-tree-menu').click();
+    root.querySelector('[data-menu-action="create-folder"]').click();
+    await confirmTitle("空目录");
+    assert.deepEqual(marked, ["created-0"]);
+    assert.deepEqual(opened, []);
+    const folder = root.querySelector('[data-doc-id="created-0"]');
+    folder.querySelector(".ct-card-menu").click();
+    assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
+    root.querySelector('[data-menu-action="open-folder-doc"]').click();
+    assert.deepEqual(opened, [["created-0", false]]);
+    folder.querySelector(".ct-card-main").click();
+    await new Promise(setImmediate);
+    assert.equal(store.selection.id, "created-0");
+    assert.equal(root.querySelectorAll(".ct-card").length, 0);
+    assert.equal(createFolder.hidden, true);
+
+    await store.select(store.documentSelection(parent));
+    more.click();
+    assert.equal(createFolder.hidden, true);
+    createFolder.click();
+    assert.equal(root.querySelector(".ct-create-dialog").hidden, true);
+    more.click();
+    const create = root.querySelector(".ct-create-document");
+    assert.equal(create.textContent, "新建子文档");
+    create.click();
+    await confirmTitle("新/文档");
+    assert.deepEqual(created, [
+        {box: "box", path: "/空目录", markdown: "", parentId: ""},
+        {box: "box", path: "/父文档/新／文档", markdown: "", parentId: "p"},
+    ]);
+    assert.equal(root.querySelector('[data-doc-id="created-1"] .ct-card-title').textContent, "新／文档");
+});
+
+test("card menus add directly to existing bookmark groups or create the first group", async t => {
+    const {store, view, root} = mount(t, {"/": [doc("p", "/p.sy", "文档")]}, "dock");
+    await store.start();
+    view.updateLayout(310);
+    const openCardMenu = () => root.querySelector(".ct-card-menu").click();
+    const add = () => root.querySelector('[data-menu-action="bookmark-add"]');
+    const dialog = root.querySelector(".ct-create-dialog");
+    const menu = root.querySelector(".ct-context-menu");
+    const submenu = root.querySelector(".ct-bookmark-submenu");
+    const groupItem = id => submenu.querySelector(`[data-group-id="${id}"]`);
+
+    openCardMenu();
+    assert.equal(add().querySelector("svg").getAttribute("aria-hidden"), "true");
+    assert.equal(add().hasAttribute("aria-haspopup"), false);
+    add().click();
+    assert.equal(dialog.hidden, false);
+    root.querySelector(".ct-create-dialog-input").value = "索引";
+    root.querySelector(".ct-create-confirm").click();
+    await new Promise(setImmediate);
+    const group = store.bookmarkGroups[0];
+    assert.deepEqual(group.docs, ["p"]);
+    const nested = store.createBookmarkGroup("资料", group.id);
+
+    openCardMenu();
+    assert.equal(add().getAttribute("aria-haspopup"), "menu");
+    add().click();
+    assert.equal(dialog.hidden, true);
+    assert.equal(menu.hidden, true);
+    assert.equal(submenu.hidden, false);
+    assert.equal(groupItem(group.id).getAttribute("aria-disabled"), "true");
+    groupItem(group.id).click();
+    assert.equal(submenu.hidden, false);
+    assert.equal(groupItem(nested.id).textContent, "索引 / 资料");
+    groupItem(nested.id).dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+    assert.equal(submenu.hidden, true);
+    assert.equal(menu.hidden, false);
+    assert.equal(document.activeElement, add());
+
+    add().dispatchEvent(new window.KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+    assert.equal(document.activeElement, groupItem(nested.id));
+    groupItem(nested.id).click();
+    assert.deepEqual(store.bookmarkGroup(nested.id).docs, ["p"]);
+    assert.equal(submenu.hidden, true);
+    assert.equal(menu.hidden, true);
+    assert.equal(dialog.hidden, true);
+});
+
+test("narrow dock opens ordinary cards in the editor and keeps child browsing in the dock", async t => {
+    const parent = doc("p", "/p.sy", "父文档", 1);
+    const child = doc("c", "/p/c.sy", "子文档");
+    const opened = [];
+    const {store, view, root} = mount(t, {"/": [parent], [parent.path]: [child]}, "dock", {}, {open: (...args) => opened.push(args)});
+    await store.start();
+    view.updateLayout(310);
+    root.querySelector(".ct-card-main").click();
+    assert.deepEqual(opened, [["p", true]]);
+    root.querySelector(".ct-card-children").click();
+    await new Promise(setImmediate);
+    assert.equal(root.querySelector(".ct-mobile-parent").textContent, "知识库");
+    assert.equal(root.querySelector(".ct-mobile-title").textContent, parent.title);
+    root.querySelector(".ct-card-main").click();
+    assert.deepEqual(opened, [["p", true], ["c", true]]);
+});
+
+test("bookmark folders reuse card navigation and resolve moved documents by ID", async t => {
+    let original = doc("original", "/original.sy", "原名");
+    let confirmation;
+    const deleted = [];
+    const {root, store, view} = mount(t, {"/": [original]}, "dock", {narrowCardLayout: "timeline"}, {
+        open() {}, currentDocumentId: () => original.id,
+        confirmBookmarkGroupRemoval: remove => { confirmation = remove; },
+    });
+    store.api.blockInfo = async id => id === original.id
+        ? {rootID: id, rootTitle: original.title, box: original.notebookId, path: original.path}
+        : null;
+    store.api.removeDoc = async (...args) => deleted.push(args);
+    await store.start();
+    view.updateLayout(310);
+    const submit = async title => {
+        root.querySelector(".ct-create-dialog-input").value = title;
+        root.querySelector(".ct-create-confirm").click();
+        await new Promise(setImmediate);
+    };
+    const menu = action => root.querySelector(`[data-menu-action="${action}"]`).click();
+    root.querySelector(".ct-tree-toggle").click();
+    root.querySelector(".ct-bookmark-add").click();
+    await submit("索引");
+    const top = store.bookmarkGroups[0];
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.querySelector(".ct-create-folder").hidden, true);
+    root.querySelector(".ct-up").click();
+    assert.equal(root.dataset.layout, "timeline");
+    const treeMenu = id => root.querySelector(`[data-bookmark-group="${id}"]`).nextElementSibling.click();
+    treeMenu(top.id);
+    menu("bookmark-create");
+    await submit("资料");
+    const nested = store.bookmarkGroups[1];
+    assert.equal(nested.parentId, top.id);
+    root.querySelector(".ct-up").click();
+    await new Promise(setImmediate);
+    root.querySelector(`[data-doc-id="${nested.id}"] .ct-card-menu`).click();
+    menu("bookmark-add-current");
+    root.querySelector(`[data-doc-id="${nested.id}"] .ct-card-main`).click();
+    await new Promise(setImmediate);
+    const bookmarkCard = () => root.querySelector(`[data-doc-id="${original.id}"]`);
+    assert.equal(bookmarkCard().querySelector(".ct-card-title").textContent, "原名");
+    assert.equal(bookmarkCard().querySelector(".ct-card-excerpt").textContent, "摘要");
+
+    original = doc(original.id, "/new/original.sy", "移动后改名");
+    await store.refresh();
+    await new Promise(setImmediate);
+    assert.equal(bookmarkCard().querySelector(".ct-card-title").textContent, original.title);
+    bookmarkCard().querySelector(".ct-card-menu").click();
+    assert.equal(view.contextMenuDoc.path, original.path);
+    menu("bookmark-remove");
+    await new Promise(setImmediate);
+    assert.equal(bookmarkCard(), null);
+    root.querySelector(".ct-up").click();
+    await new Promise(setImmediate);
+    root.querySelector(`[data-doc-id="${nested.id}"] .ct-card-menu`).click();
+    menu("bookmark-rename");
+    await submit("资料索引");
+    assert.equal(store.bookmarkGroup(nested.id).name, "资料索引");
+    root.querySelector(`[data-doc-id="${nested.id}"] .ct-card-menu`).click();
+    menu("bookmark-move");
+    root.querySelector(".ct-create-dialog-choice").value = "";
+    root.querySelector(".ct-create-confirm").click();
+    await new Promise(setImmediate);
+    assert.equal(store.bookmarkGroup(nested.id).parentId, null);
+    root.querySelector(".ct-up").click();
+    treeMenu(nested.id);
+    menu("bookmark-delete");
+    assert.ok(store.bookmarkGroup(nested.id));
+    confirmation();
+    assert.equal(store.bookmarkGroup(nested.id), undefined);
+    assert.deepEqual(deleted, []);
+});
+
+test("a saved group mixes document and block cards without giving blocks document actions", async t => {
+    const paths = {document: "/note.sy", block: "/other.sy"};
+    const opened = [];
+    const previews = [];
+    const {root, store, view} = mount(t, {}, "dock", {
+        bookmarkGroups: [{id: "mixed", name: "混合收藏", docs: ["document", "block", "missing"]}],
+    }, {
+        open: (...args) => opened.push(["document", ...args]),
+        openBlock: (...args) => opened.push(["block", ...args]),
+        delete: () => assert.fail("a block bookmark must not delete a document"),
+        rename() {}, pin() {}, nativeMenu() {},
+    });
+    store.api.blockInfo = async id => id === "missing" ? null : {
+        rootID: id === "block" ? "other" : id,
+        rootTitle: id === "block" ? "所属文档" : "完整文档",
+        box: "box", path: paths[id],
+    };
+    store.api.preview = async doc => {
+        previews.push(doc.id);
+        return {content: doc.bookmarkBlock ? "收藏的段落" : "正文摘要"};
+    };
+    await store.start();
+    view.updateLayout(310);
+    await view.selectBookmarkGroup("mixed");
+    await new Promise(setImmediate);
+    const card = id => root.querySelector(`[data-doc-id="${id}"]`);
+    assert.deepEqual(previews, ["document", "block"]);
+    assert.equal(card("block").querySelector("h3").textContent, "所属文档");
+    assert.equal(card("block").querySelector("p").textContent, "收藏的段落");
+    assert.equal(card("block").querySelector(".ct-card-date").textContent, "块书签");
+    assert.equal(card("block").querySelector(".ct-card-children"), null);
+    assert.equal(card("missing").querySelector(".ct-card-main").disabled, true);
+    card("document").querySelector(".ct-card-main").click();
+    card("block").querySelector(".ct-card-main").click();
+    assert.deepEqual(opened, [["document", "document", true], ["block", "block", true]]);
+
+    card("block").querySelector(".ct-card-menu").click();
+    const menu = root.querySelector(".ct-context-menu");
+    assert.deepEqual([...menu.children].map(item => item.dataset.menuAction), ["bookmark-remove", "bookmark-add"]);
+    menu.querySelector('[data-menu-action="bookmark-remove"]').click();
+    await new Promise(setImmediate);
+    assert.equal(card("block"), null);
+    assert.ok(card("document"));
+    assert.deepEqual(store.bookmarkGroup("mixed").docs, ["document", "missing"]);
 });

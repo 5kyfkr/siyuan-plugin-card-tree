@@ -44,6 +44,23 @@ test("visible card sorting and title filtering are local to the selected branch"
     assert.deepEqual(store.visibleCards("读书").map(doc => doc.id), ["b"]);
 });
 
+test("recent document sort persists and reloads the kernel list", async () => {
+    const api = fakeAPI();
+    const sorts = [];
+    api.recentDocs = async (signal, sort) => { sorts.push(sort); return []; };
+    const saved = [];
+    const store = new CardTreeStore(api, {}, data => saved.push(data));
+    await store.start();
+    assert.deepEqual(sorts, ["viewedAt"]);
+    await store.setRecentSort("updated");
+    assert.deepEqual(sorts, ["viewedAt", "updated"]);
+    assert.equal(saved.at(-1).recentSort, "updated");
+    assert.equal(new CardTreeStore(api, saved.at(-1)).recentSort, "updated");
+    await store.setRecentSort("unsupported");
+    assert.equal(sorts.length, 2);
+    store.dispose();
+});
+
 test("card height is persisted and clamped to the supported range", () => {
     const saved = [];
     const store = new CardTreeStore(fakeAPI(), {cardHeight: 999}, data => saved.push(data));

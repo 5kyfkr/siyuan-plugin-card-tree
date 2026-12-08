@@ -54,9 +54,11 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         } : undefined,
         openTab: options => {
             if (options.custom) calls.workspaces.push(options);
-            else calls.documents.push({host: "desktop", id: options.doc?.id, position: options.position});
+            else calls.documents.push({host: "desktop", id: options.doc?.id, position: options.position,
+                ...(options.doc?.action && {action: options.doc.action, zoomIn: options.doc.zoomIn})});
         },
-        openMobileFileById: (app, id) => calls.documents.push({host: "mobile", id}),
+        openMobileFileById: (app, id, action, scrollPosition) => calls.documents.push({host: "mobile", id,
+            ...(action && {action, scrollPosition})}),
         showMessage() {},
     };
     const context = vm.createContext({
@@ -142,6 +144,33 @@ test("docks use the frontend layout and update their own font size immediately",
     }
 });
 
+test("the recent document setting switches the sidebar list and its title together", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.store.api.recentDocs = async (_signal, sort) => [{rootID: sort, title: sort}];
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "tab");
+    await plugin.store.loadRecentDocs();
+
+    const sidebar = root.querySelector(".ct-recent");
+    const toggle = sidebar.querySelector(".ct-tree-section-toggle");
+    const select = plugin.setting.items.find(item => item.title === "最近文档").createActionElement();
+    assert.equal(sidebar.querySelector("select"), null);
+    assert.deepEqual([...select.options].map(option => option.textContent), ["最近浏览", "最近修改"]);
+    assert.equal(select.value, "viewedAt");
+    assert.equal(toggle.textContent, "最近浏览");
+
+    toggle.click();
+    select.value = "updated";
+    select.dispatchEvent(new dom.window.Event("change"));
+    await new Promise(setImmediate);
+    assert.equal(toggle.textContent, "最近修改");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.ok(sidebar.querySelector('[data-recent-id="updated"]'));
+    await plugin.flushSettings();
+    assert.equal(calls.saved.at(-1).data.recentSort, "updated");
+});
+
 test("current-document locate, rename, delete confirmation and native-menu actions use SiYuan APIs", async t => {
     const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -184,6 +213,18 @@ test("current-document locate, rename, delete confirmation and native-menu actio
     const nativeMenu = calls.nativeMenus.at(-1);
     assert.deepEqual([nativeMenu.position.x, nativeMenu.position.y], [24, 48]);
     assert.deepEqual(Array.from(nativeMenu.items, item => `${item.notebookId}:${item.id}`), ["box:doc-id"]);
+
+    dom.window.siyuan = {config: {fileTree: {boxDocEnabled: true}}};
+    plugin.store.notebooks = [{id: "box", name: "笔记本"}];
+    plugin.store.emit({tree: true});
+    for (const [action, expectedId] of [["native-menu", undefined], ["notebook-document-menu", "box"]]) {
+        root.querySelector('[data-tree-key="box:/"] .ct-tree-menu').click();
+        assert.equal(root.querySelector('[data-menu-action="delete"]'), null);
+        root.querySelector(`[data-menu-action="${action}"]`).click();
+        const [item] = calls.nativeMenus.at(-1).items;
+        assert.equal(item.notebookId, "box");
+        assert.equal(item.id, expectedId);
+    }
 });
 
 test("document operations remain available on hosts without the native menu API", async t => {
@@ -227,6 +268,25 @@ test("desktop and compact card heights save independently from settings", async 
     const mobileElement = restored.dom.window.document.createElement("div");
     restored.calls.docks[0].init.call({element: mobileElement});
     assert.equal(mobileElement.style.getPropertyValue("--ct-card-height"), "140px");
+});
+
+test("card title line limits apply immediately and persist through settings", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const element = dom.window.document.createElement("div");
+    plugin.mount(element, "dock");
+    const setting = plugin.setting.items.find(item => item.title === "卡片标题行数");
+    const select = setting.createActionElement();
+    assert.equal(select.value, "auto");
+    assert.deepEqual(Array.from(select.options, option => option.value), ["auto", "1", "2", "3"]);
+    select.value = "3";
+    select.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(element.style.getPropertyValue("--ct-title-lines-setting"), "3");
+    await plugin.flushSettings();
+    assert.equal(calls.saved.at(-1).data.cardTitleLines, "3");
+    select.value = "auto";
+    select.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(element.style.getPropertyValue("--ct-title-lines-setting"), "");
 });
 
 test("a reloaded plugin remounts retained workspace tabs after its dock is already open", async t => {
@@ -312,7 +372,65 @@ test("desktop workspaces keep opening notes in the right pane", async () => {
     assert.equal(calls.tabs.length, 1);
     plugin.views.set({}, {root: {dataset: {host: "tab"}}});
     plugin.openDocument("note");
-    assert.deepEqual(calls.documents, [{host: "desktop", id: "note", position: "right"}]);
+    plugin.openDocument("dock-note", true);
+    assert.deepEqual(calls.documents, [
+        {host: "desktop", id: "note", position: "right"},
+        {host: "desktop", id: "dock-note", position: undefined},
+    ]);
+});
+
+test("the editor block menu saves block IDs to the same bookmark groups as documents", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop", {treeSections: {bookmarks: false}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const block = dom.window.document.createElement("div");
+    block.dataset.nodeId = "selected-block";
+    const entries = (blockElements = [block]) => {
+        const items = [];
+        plugin.eventBus.emit("click-blockicon", {blockElements, menu: {addItem: item => items.push(item)}});
+        return items;
+    };
+    assert.deepEqual(entries([block, block]), []);
+    assert.deepEqual(entries([dom.window.document.createElement("div")]), []);
+    entries()[0].click();
+    assert.equal(calls.inputDialogs.at(-1).title, "新建书签组并添加块");
+    let closed = false;
+    calls.inputDialogs.at(-1).onConfirm("索引", {destroy: () => { closed = true; }});
+    assert.equal(closed, true);
+    assert.equal(plugin.store.treeSections.bookmarks, true);
+    const group = plugin.store.bookmarkGroups[0];
+    const child = plugin.store.createBookmarkGroup("<资料>", group.id);
+    plugin.store.setBookmark(child.id, "whole-doc", true);
+
+    const [existing, nested] = entries()[0].submenu;
+    assert.equal(existing.disabled, true);
+    assert.equal(nested.label, "索引 / &lt;资料&gt;");
+    nested.click();
+    assert.equal(entries()[0].submenu[1].disabled, true);
+    assert.equal(calls.inputDialogs.length, 1);
+    await plugin.flushSettings();
+    const saved = calls.saved.at(-1);
+    assert.equal(saved.name, "settings.json");
+    assert.deepEqual(Array.from(saved.data.bookmarkGroups[1].docs), ["whole-doc", "selected-block"]);
+
+    await plugin.onunload();
+    assert.deepEqual(entries(), []);
+});
+
+test("block bookmarks open the target with context or focus mode on desktop and mobile", async t => {
+    for (const frontend of ["desktop", "mobile"]) {
+        const {plugin, calls, dom} = await pluginFor(frontend);
+        t.after(async () => { await plugin.onunload(); dom.window.close(); });
+        plugin.store.api.blockFold = async id => ({isFolded: id === "hidden-block"});
+        await plugin.openBookmarkBlock("visible-block", true);
+        await plugin.openBookmarkBlock("hidden-block", true);
+        const mobile = frontend === "mobile";
+        assert.deepEqual(calls.documents.map(doc => ({...doc, action: Array.from(doc.action)})), [
+            {host: frontend, id: "visible-block", action: ["cb-get-hl", "cb-get-context", "cb-get-rootscroll"],
+                ...(mobile ? {scrollPosition: "start"} : {position: undefined, zoomIn: false})},
+            {host: frontend, id: "hidden-block", action: mobile ? ["cb-get-hl", "cb-get-all"] : ["cb-get-hl"],
+                ...(mobile ? {scrollPosition: "start"} : {position: undefined, zoomIn: true})},
+        ]);
+    }
 });
 
 test("the separate hover switch is on by default, applies immediately and survives other setting saves", async t => {
