@@ -175,6 +175,26 @@ test("recent documents open the shared context menu with their current notebook 
     assert.equal(menu.hidden, true);
 });
 
+test("tree row click suppresses stale hover until the pointer moves", async t => {
+    const parent = doc("parent", "/parent.sy", "Parent", 1);
+    const {store, root} = mount(t, {"/": [parent], "/parent.sy": []});
+    await store.start();
+    const row = root.querySelector('[data-tree-key="box:/parent.sy"]');
+    const click = new window.MouseEvent("click", {bubbles: true, detail: 1});
+    row.dispatchEvent(click);
+    assert.equal(root.querySelector(".ct-tree-pane").hasAttribute("data-hover-paused"), true);
+    await new Promise(setImmediate);
+    const selectedRow = root.querySelector('[data-tree-key="box:/parent.sy"]');
+    assert.equal(selectedRow.classList.contains("ct-tree-row--selected"), false);
+    assert.equal(selectedRow.getAttribute("aria-selected"), "true");
+
+    root.querySelector(".ct-tree-pane").dispatchEvent(new window.Event("pointermove", {bubbles: true}));
+    assert.equal(root.querySelector(".ct-tree-pane").hasAttribute("data-hover-paused"), false);
+    selectedRow.dispatchEvent(new window.MouseEvent("click", {bubbles: true, detail: 1}));
+    root.querySelector(".ct-tree-pane").dispatchEvent(new window.Event("pointerleave"));
+    assert.equal(root.querySelector(".ct-tree-pane").hasAttribute("data-hover-paused"), false);
+});
+
 test("sidebar sections save their collapse states independently", async t => {
     const parent = doc("parent", "/parent.sy", "Parent");
     const {store, root} = mount(t, {"/": [parent]});
@@ -189,7 +209,7 @@ test("sidebar sections save their collapse states independently", async t => {
     const notebooks = root.querySelector(".ct-notebooks .ct-tree-section-toggle");
     const assertOpen = (toggle, open) => {
         assert.equal(toggle.getAttribute("aria-expanded"), String(open));
-        assert.equal(toggle.closest("section").querySelector(".ct-scroll-area").hidden, !open);
+        assert.equal(toggle.closest("section").querySelector(".ct-tree-section-content").hidden, !open);
     };
     assertOpen(pinned, true);
     assertOpen(recent, true);

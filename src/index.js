@@ -1,4 +1,4 @@
-import {Plugin, Setting, Dialog, confirm, getActiveEditor, getFrontend, openDocTreeMenu, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
+import {Plugin, Setting, Dialog, confirm, getActiveEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
 import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, RECENT_DOC_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
@@ -250,6 +250,9 @@ export default class CardTreePlugin extends Plugin {
         view = new CardTreeView(root, this.store, {
             open: (id, mainPane) => this.openDocument(id, mainPane),
             openBlock: (id, mainPane) => this.openBookmarkBlock(id, mainPane),
+            pickBookmarkIcon: typeof openEmoji === "function" ? (position, selectedCB) => openEmoji({
+                position, selectedCB,
+            }) : undefined,
             workspace: () => this.openWorkspace(),
             settings: () => this.openSetting(),
             currentDocumentId: () => getActiveEditor(false)?.protyle?.block?.rootID,
@@ -273,7 +276,10 @@ export default class CardTreePlugin extends Plugin {
         }, host, this.mobile);
         this.views.set(root, view);
         this.storeStartPromise ||= this.store.start();
-        Promise.resolve(this.storeStartPromise).then(() => this.watchPinnedDocs());
+        Promise.resolve(this.storeStartPromise).then(() => {
+            this.watchPinnedDocs();
+            view.restoreBookmarkGroup();
+        });
         if (this.pendingLocate) {
             const pending = this.pendingLocate;
             this.pendingLocate = null;

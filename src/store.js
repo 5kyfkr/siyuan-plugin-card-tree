@@ -39,6 +39,11 @@ export class CardTreeStore {
         this.bookmarkGroups = Array.isArray(settings.bookmarkGroups)
             ? settings.bookmarkGroups.filter(group => group?.id && typeof group.name === "string" && Array.isArray(group.docs))
             : [];
+        this.expandedBookmarkGroups = new Set(Array.isArray(settings.expandedBookmarkGroups)
+            ? settings.expandedBookmarkGroups.filter(id => this.bookmarkGroup(id))
+            : []);
+        this.activeBookmarkGroupId = this.bookmarkGroup(settings.activeBookmarkGroupId)?.id ?? null;
+        this.treeVisibility = {...settings.treeVisibility};
         this.pinnedDocs = [];
         this.recentDocs = [];
         this.pinnedDocsSupported = false;
@@ -102,6 +107,9 @@ export class CardTreeStore {
             expanded: [...this.expanded].slice(-300),
             treeSections: {...this.treeSections},
             bookmarkGroups: this.bookmarkGroups,
+            expandedBookmarkGroups: [...this.expandedBookmarkGroups],
+            activeBookmarkGroupId: this.activeBookmarkGroupId,
+            treeVisibility: {...this.treeVisibility},
             recentSort: this.recentSort,
             sort: this.sort,
             cardDensity: this.cardDensity,
@@ -132,7 +140,7 @@ export class CardTreeStore {
             if (notebook) {
                 const selection = this.restored?.notebookId === notebook.id ? this.restored : this.notebookSelection(notebook);
                 if (!this.restored) this.expanded.add(documentKey(notebook.id, "/"));
-                await this.select(selection);
+                await this.select(selection, {refresh: true});
                 await this.loadExpanded();
             } else {
                 this.loading = false;
@@ -219,6 +227,7 @@ export class CardTreeStore {
     async select(selection, {refresh = false} = {}) {
         if (this.disposed) return;
         const generation = ++this.generation;
+        if (!refresh) this.activeBookmarkGroupId = null;
         this.selection = {...selection};
         this.cards = [];
         this.error = "";
@@ -268,6 +277,7 @@ export class CardTreeStore {
         return this.bookmarkGroups.map(group => ({
             id: group.id,
             title: this.bookmarkPathTitle(group.id),
+            icon: group.icon,
             added: group.docs.includes(blockId),
         }));
     }
@@ -290,6 +300,27 @@ export class CardTreeStore {
         this.bookmarkGroups = groups;
         this.save();
         this.emit({bookmarks: true});
+    }
+
+    setActiveBookmarkGroup(id) {
+        const path = this.bookmarkPath(id);
+        this.activeBookmarkGroupId = path.at(-1)?.id ?? null;
+        for (const group of path.slice(0, -1)) this.expandedBookmarkGroups.add(group.id);
+        this.save();
+        this.emit({tree: true});
+    }
+
+    setTreeVisibility(layout, visible) {
+        if (this.treeVisibility[layout] === visible) return;
+        this.treeVisibility[layout] = visible;
+        this.save();
+    }
+
+    toggleBookmarkGroup(id) {
+        if (this.expandedBookmarkGroups.has(id)) this.expandedBookmarkGroups.delete(id);
+        else this.expandedBookmarkGroups.add(id);
+        this.save();
+        this.emit({bookmarkTree: true});
     }
 
     createBookmarkGroup(name, parentId = null) {
@@ -318,6 +349,8 @@ export class CardTreeStore {
 
     removeBookmarkGroup(id) {
         const removed = this.bookmarkDescendants(id);
+        if (removed.has(this.activeBookmarkGroupId)) this.activeBookmarkGroupId = null;
+        for (const groupId of removed) this.expandedBookmarkGroups.delete(groupId);
         this.changeBookmarkGroups(this.bookmarkGroups.filter(group => !removed.has(group.id)));
     }
 
@@ -368,6 +401,7 @@ export class CardTreeStore {
 
     collapseTree() {
         this.expanded.clear();
+        this.expandedBookmarkGroups.clear();
         for (const name of Object.keys(this.treeSections)) this.treeSections[name] = false;
         this.save();
         this.emit({tree: true, treeSections: true});
@@ -712,7 +746,9 @@ export class CardTreeStore {
             const notebook = notebooks.find(item => item.id === selection?.notebookId) || notebooks[0];
             if (notebook) {
                 const sameNotebook = notebook.id === selection?.notebookId;
-                await this.select(sameNotebook ? selection : this.notebookSelection(notebook), {refresh: sameNotebook});
+                await this.select(sameNotebook ? selection : this.notebookSelection(notebook), {
+                    refresh: sameNotebook || this.activeBookmarkGroupId !== null,
+                });
             }
             else { this.selection = null; this.cards = []; this.loading = false; this.emit(); }
             await this.loadExpanded();

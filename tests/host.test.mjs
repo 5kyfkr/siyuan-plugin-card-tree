@@ -7,7 +7,7 @@ import {JSDOM} from "jsdom";
 const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: false, format: "cjs", external: ["siyuan"]});
 
 async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
-    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], emojiPickers: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
     class EventBus {
         listeners = new Map();
@@ -47,6 +47,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         getFrontend: () => frontend,
         getActiveEditor: () => activeEditor,
         openInputDialog: options => calls.inputDialogs.push(options),
+        openEmoji: options => calls.emojiPickers.push(options),
         confirm: (...args) => calls.confirmations.push(args),
         openDocTreeMenu: supportsNativeMenu ? async options => {
             calls.nativeMenus.push(options);
@@ -316,6 +317,93 @@ test("a reloaded plugin remounts retained workspace tabs after its dock is alrea
     assert.deepEqual(calls.unmounts, [tabs[0].element]);
     assert.ok(tabs[1].element.querySelector(".ct-toolbar"));
     assert.ok(dock.querySelector(".ct-toolbar"));
+});
+
+test("workspace tree or card view survives plugin reload independently by width", async t => {
+    const initial = await pluginFor("desktop");
+    t.after(async () => { await initial.plugin.onunload(); initial.dom.window.close(); });
+    const element = initial.dom.window.document.body.appendChild(initial.dom.window.document.createElement("div"));
+    initial.calls.tabs[0].init.call({element});
+    const firstView = initial.plugin.views.get(element);
+    assert.equal(element.dataset.treeVisible, "true");
+    element.querySelector(".ct-tree-toggle").click();
+    assert.equal(element.dataset.treeVisible, "false");
+
+    firstView.updateLayout(560);
+    assert.equal(element.dataset.treeVisible, "false");
+    element.querySelector(".ct-tree-toggle").click();
+    assert.equal(element.dataset.treeVisible, "true");
+    assert.deepEqual({...initial.plugin.store.settings().treeVisibility}, {"tab-wide": false, "tab-narrow": true});
+
+    await initial.plugin.onunload();
+    const restored = await pluginFor("desktop", initial.calls.saved.at(-1).data);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    const restoredElement = restored.dom.window.document.body.appendChild(restored.dom.window.document.createElement("div"));
+    restored.calls.tabs[0].init.call({element: restoredElement});
+    assert.equal(restoredElement.dataset.treeVisible, "false");
+    restored.plugin.views.get(restoredElement).updateLayout(560);
+    assert.equal(restoredElement.dataset.treeVisible, "true");
+});
+
+test("bookmark navigation and collapsed groups survive plugin reload", async t => {
+    const bookmarkGroups = [
+        {id: "root", parentId: null, name: "收藏", docs: []},
+        {id: "nested", parentId: "root", name: "资料", docs: ["note"]},
+    ];
+    const mountTab = async ({plugin, calls, dom}) => {
+        const {store} = plugin;
+        store.start = Object.getPrototypeOf(store).start.bind(store);
+        store.api.notebooks = async () => [{id: "box", name: "知识库"}];
+        store.api.children = async () => [];
+        store.api.pinnedDocs = store.api.recentDocs = async () => [];
+        store.api.blockInfo = async id => ({rootID: id, rootTitle: "收藏文档", box: "box", path: "/note.sy"});
+        store.api.preview = async () => ({content: "<p>摘要</p>"});
+        const element = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+        calls.tabs[0].init.call({element});
+        await plugin.storeStartPromise;
+        await new Promise(setImmediate);
+        return element;
+    };
+    const arrow = root => root.querySelector('[data-bookmark-group="root"]').previousElementSibling;
+    const initial = await pluginFor("desktop", {bookmarkGroups});
+    const root = await mountTab(initial);
+    arrow(root).click();
+    const groupLabel = root.querySelector('[data-bookmark-group="nested"]');
+    groupLabel.nextElementSibling.click();
+    const iconAction = root.querySelector('[data-menu-action="bookmark-icon"]');
+    iconAction.click();
+    const picker = initial.calls.emojiPickers.at(-1);
+    assert.equal(picker.position.target, groupLabel.nextElementSibling);
+    picker.selectedCB("1f4da");
+    assert.equal(root.querySelector('[data-bookmark-group="nested"] .ct-tree-icon').textContent, "📚");
+    root.querySelector('[data-bookmark-group="nested"]').click();
+    arrow(root).click();
+    await initial.plugin.onunload();
+    initial.dom.window.close();
+    const saved = initial.calls.saved.at(-1).data;
+    assert.equal(saved.activeBookmarkGroupId, "nested");
+    assert.equal(saved.bookmarkGroups[1].icon, "1f4da");
+    assert.deepEqual(Array.from(saved.expandedBookmarkGroups), []);
+
+    const restored = await pluginFor("desktop", saved);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    const remounted = await mountTab(restored);
+    assert.equal(remounted.querySelector(".ct-crumb-current .ct-context-text").textContent, "资料");
+    assert.equal(remounted.querySelector(".ct-crumb-current .ct-tree-icon").textContent, "📚");
+    assert.equal(remounted.querySelector('[data-doc-id="note"] .ct-card-title').textContent, "收藏文档");
+    assert.equal(arrow(remounted).getAttribute("aria-expanded"), "false");
+
+    arrow(remounted).click();
+    remounted.querySelector('[data-bookmark-group="nested"]').nextElementSibling.click();
+    remounted.querySelector('[data-menu-action="bookmark-icon"]').click();
+    restored.calls.emojiPickers.at(-1).selectedCB("");
+    assert.ok(remounted.querySelector('[data-bookmark-group="nested"] use[href="#iconFolder"]'));
+    await restored.plugin.store.select(restored.plugin.store.notebookSelection(restored.plugin.store.notebooks[0]));
+    const settings = restored.plugin.store.settings();
+    assert.equal(settings.activeBookmarkGroupId, null);
+    assert.deepEqual(Array.from(settings.expandedBookmarkGroups), ["root"]);
+    remounted.querySelector(".ct-collapse").click();
+    assert.deepEqual(Array.from(restored.plugin.store.settings().expandedBookmarkGroups), []);
 });
 
 test("layout readiness retries only the active saved workspace tab before its model exists", async t => {
