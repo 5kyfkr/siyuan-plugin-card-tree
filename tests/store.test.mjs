@@ -22,7 +22,7 @@ function fakeAPI() {
 
 test("selecting a document replaces the card list with direct children", async () => {
     const api = fakeAPI();
-    const store = new CardTreeStore(api);
+    const store = new CardTreeStore(api, {}, () => {}, content => ({excerpt: content}));
     await store.start();
     assert.equal(store.selection.title, "知识库");
     assert.deepEqual(store.cards.map(doc => doc.id), ["a", "b"]);
@@ -34,6 +34,25 @@ test("selecting a document replaces the card list with direct children", async (
     store.expanded.clear();
     await store.select(store.notebookSelection(store.notebooks[0]));
     assert.equal(store.expanded.size, 0);
+});
+
+test("select prepares first-screen previews before revealing a branch", async () => {
+    const api = fakeAPI();
+    const preview = Promise.withResolvers();
+    api.preview = doc => doc.id === "a1" ? preview.promise : Promise.resolve({content: `<p>${doc.title} 摘要</p>`});
+    const store = new CardTreeStore(api, {}, () => {}, content => ({excerpt: content}));
+    await store.start();
+    const notebook = store.selection;
+
+    const selecting = store.select(store.documentSelection(store.cards[0]));
+    await new Promise(setImmediate);
+    assert.equal(store.selection, notebook);
+    assert.equal(store.pendingSelection.id, "a");
+
+    preview.resolve({content: "<p>计划摘要</p>"});
+    assert.equal(await selecting, true);
+    assert.equal(store.selection.id, "a");
+    assert.match(store.previews.get(store.previewKey(store.cards[0])).excerpt, /计划摘要/);
 });
 
 test("visible card sorting and title filtering are local to the selected branch", async () => {

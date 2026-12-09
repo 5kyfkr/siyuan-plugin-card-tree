@@ -683,6 +683,134 @@ test("compact navigation returns from the tree to cards without expanding the se
 });
 
 
+test("a narrow view slides in only after the destination cards are ready", async t => {
+    const slow = doc("slow", "/slow.sy", "慢目录", 1);
+    const fast = doc("fast", "/fast.sy", "另一目录", 1);
+    const leaf = doc("leaf", "/fast/leaf.sy", "子文档");
+    const {store, view, root} = mount(t, {"/": [slow, fast]}, "mobile");
+    await store.start();
+    const slowBranch = Promise.withResolvers();
+    const fastBranch = Promise.withResolvers();
+    const children = store.api.children;
+    store.api.children = (box, path) => path === slow.path ? slowBranch.promise : path === fast.path ? fastBranch.promise : children(box, path);
+    const firstCard = root.querySelector(".ct-card");
+    const animations = [];
+    view.main.animate = (frames, options) => {
+        animations.push({frames, options, id: root.querySelector(".ct-card")?.dataset.docId});
+        return {cancel() {}};
+    };
+    view.setTreeVisible(true);
+    const first = store.select(store.documentSelection(slow));
+    const next = store.select(store.documentSelection(fast));
+    assert.equal(root.dataset.treeVisible, "true");
+    assert.equal(root.querySelector(".ct-card"), firstCard);
+    assert.equal(root.querySelector(".ct-skeleton"), null);
+    assert.equal(root.hasAttribute("data-navigation-pending"), false);
+    assert.equal(animations.length, 0);
+
+    fastBranch.resolve([leaf]);
+    await next;
+    assert.equal(root.dataset.treeVisible, "false");
+    assert.equal(root.hasAttribute("data-navigation-pending"), false);
+    assert.equal(animations[0].id, "leaf");
+    assert.equal(animations[0].options.duration, 220);
+    assert.ok(animations[0].frames.every(frame => !Object.hasOwn(frame, "opacity")));
+    slowBranch.resolve([]);
+    await first;
+    assert.equal(store.selection.id, "fast");
+    assert.equal(animations.length, 1);
+
+    view.setTreeVisible(true);
+    const cached = store.select(store.documentSelection(fast));
+    assert.equal(animations[1].id, "leaf");
+    assert.equal(root.querySelector(".ct-skeleton"), null);
+    assert.equal(root.hasAttribute("data-navigation-pending"), false);
+    await cached;
+});
+
+test("returning from the narrow tree preserves the existing cards even during a refresh", async t => {
+    const leaf = doc("leaf", "/leaf.sy", "文档");
+    const {store, view, root} = mount(t, {"/": [leaf]}, "mobile");
+    await store.start();
+    const card = root.querySelector(".ct-card");
+    const branch = Promise.withResolvers();
+    store.api.children = () => branch.promise;
+    view.scroller.scrollTop = 150;
+    view.setTreeVisible(true);
+    const refreshing = store.refresh();
+    root.querySelector(".ct-tree-toggle").click();
+    assert.equal(root.dataset.treeVisible, "false");
+    assert.equal(root.querySelector(".ct-card"), card);
+    assert.equal(view.scroller.scrollTop, 150);
+    assert.equal(root.querySelector(".ct-skeleton"), null);
+    branch.resolve([leaf]);
+    await refreshing;
+});
+
+test("masonry rows are measured before a narrow branch is revealed", async t => {
+    const parent = doc("parent", "/parent.sy", "父文档", 2);
+    const leaves = [doc("first", "/parent/first.sy", "星图"), doc("second", "/parent/second.sy", "书摘")];
+    const {store, view, root} = mount(t, {"/": [parent], "/parent.sy": leaves}, "mobile", {narrowCardLayout: "masonry"});
+    await store.start();
+    const testWindow = window;
+    const originalBounds = testWindow.Element.prototype.getBoundingClientRect;
+    testWindow.Element.prototype.getBoundingClientRect = function () {
+        if (this.classList?.contains("ct-card")) return {...originalBounds.call(this), height: 220};
+        return originalBounds.call(this);
+    };
+    t.after(() => { testWindow.Element.prototype.getBoundingClientRect = originalBounds; });
+
+    view.setTreeVisible(true);
+    await view.selectDoc(parent);
+
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.dataset.treeVisible, "false");
+    const spans = [...root.querySelectorAll(".ct-card")].map(card => card.style.getPropertyValue("--ct-card-span"));
+    assert.deepEqual(spans, ["220", "220"]);
+});
+
+test("returning from the narrow tree cancels a selection that is still loading", async t => {
+    const leaf = doc("leaf", "/leaf.sy", "文档");
+    const {store, view, root} = mount(t, {"/": [leaf]}, "mobile");
+    await store.start();
+    const card = root.querySelector(".ct-card");
+    const branch = Promise.withResolvers();
+    store.api.children = () => branch.promise;
+    view.setTreeVisible(true);
+    const selecting = store.select(store.documentSelection(leaf));
+    assert.equal(root.hasAttribute("data-navigation-pending"), false);
+
+    root.querySelector(".ct-tree-toggle").click();
+    assert.equal(root.dataset.treeVisible, "false");
+    assert.equal(root.querySelector(".ct-card"), card);
+    assert.equal(root.hasAttribute("data-navigation-pending"), false);
+
+    branch.resolve([]);
+    assert.equal(await selecting, false);
+    assert.equal(store.selection.id, "");
+});
+
+test("choosing a bookmark group waits for its cards before revealing them in a narrow view", async t => {
+    const leaf = doc("leaf", "/leaf.sy", "文档");
+    const group = {id: "group", name: "书签目录", parentId: null, docs: [leaf.id]};
+    const {store, view, root} = mount(t, {"/": [leaf]}, "mobile", {bookmarkGroups: [group]});
+    await store.start();
+    const current = root.querySelector(".ct-card");
+    const info = Promise.withResolvers();
+    store.api.blockInfo = () => info.promise;
+    view.setTreeVisible(true);
+    const selecting = view.selectBookmarkGroup(group.id);
+    assert.equal(root.dataset.treeVisible, "true");
+    assert.equal(root.querySelector(".ct-card"), current);
+    assert.equal(root.querySelector(".ct-skeleton"), null);
+    assert.equal(store.activeBookmarkGroupId, group.id);
+    info.resolve({box: "box", rootID: leaf.id, rootTitle: "书签文档", path: leaf.path});
+    await selecting;
+    assert.equal(root.dataset.treeVisible, "false");
+    assert.equal(root.querySelector(".ct-card-title").textContent, "书签文档");
+    assert.equal(root.hasAttribute("data-navigation-pending"), false);
+});
+
 test("mobile view switches preserve the card nodes, local filter and current branch", async t => {
     const parent = doc("parent", "/parent.sy", "父文档", 2);
     const leaves = [doc("first", "/parent/first.sy", "星图"), doc("second", "/parent/second.sy", "书摘")];

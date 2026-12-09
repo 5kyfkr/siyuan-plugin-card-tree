@@ -71,6 +71,7 @@ export class CardTreeStore {
         this.recentSort = settings.recentSort === "updated" ? "updated" : "viewedAt";
         this.recentDocCount = normalizeRecentDocCount(settings.recentDocCount);
         this.selection = null;
+        this.pendingSelection = null;
         this.cards = [];
         this.branches = new Map();
         this.documents = new Map();
@@ -249,36 +250,53 @@ export class CardTreeStore {
     }
 
     async select(selection, {refresh = false} = {}) {
-        if (this.disposed) return;
+        if (this.disposed) return false;
         const generation = ++this.generation;
+        const key = documentKey(selection.notebookId, selection.path);
+        let docs = this.branches.get(key);
+        let error = "";
+        const context = selection.id && !this.documents.has(key)
+            ? this.loadBranch(selection.notebookId, parentPath(selection.path)).catch(() => {}) : null;
+        if (!docs) {
+            if (!refresh) {
+                this.pendingSelection = selection;
+                this.emit({navigationPending: true});
+            }
+            try { docs = await this.loadBranch(selection.notebookId, selection.path); }
+            catch (failure) { error = failure.message; }
+            if (generation !== this.generation || this.disposed) return false;
+        }
+        const previewDocs = (docs || []).filter(doc => !doc.folder && !doc.bookmarkGroup && !doc.unavailable).slice(0, 8);
+        if ((!refresh || this.selection) && previewDocs.some(doc => !this.previews.has(this.previewKey(doc)))) {
+            await this.preparePreviews(previewDocs);
+            if (generation !== this.generation || this.disposed) return false;
+        }
+
+        this.pendingSelection = null;
         if (!refresh) this.activeBookmarkGroupId = null;
-        this.selection = {...selection};
-        this.cards = [];
-        this.error = "";
-        this.loading = true;
+        let current = this.documents.get(key);
+        this.selection = current ? this.documentSelection(current) : {...selection};
+        this.cards = docs || [];
+        this.error = error;
+        this.loading = false;
         this.save();
         this.emit(refresh ? {} : {selection: true});
-        const key = documentKey(selection.notebookId, selection.path);
-        if (selection.id && !this.documents.has(key)) {
-            this.loadBranch(selection.notebookId, parentPath(selection.path)).then(() => {
-                const current = this.documents.get(key);
-                if (generation !== this.generation || !current || this.selection?.id !== current.id) return;
-                Object.assign(this.selection, this.documentSelection(current));
-                this.save();
-                this.emit({context: true});
-            }, () => {});
-        }
-        try {
-            const docs = await this.loadBranch(selection.notebookId, selection.path);
-            if (generation !== this.generation || this.disposed) return;
-            this.cards = docs;
-        } catch (error) {
-            if (generation !== this.generation || this.disposed) return;
-            this.error = error.message;
-        }
-        if (generation !== this.generation || this.disposed) return;
+        if (context && !current) context.then(() => {
+            current = this.documents.get(key);
+            if (generation !== this.generation || !current || this.selection?.id !== current.id) return;
+            Object.assign(this.selection, this.documentSelection(current));
+            this.save();
+            this.emit({context: true});
+        });
+        return !error;
+    }
+
+    cancelPendingSelection() {
+        if (!this.pendingSelection) return;
+        this.generation++;
+        this.pendingSelection = null;
         this.loading = false;
-        this.emit();
+        this.emit({context: true});
     }
 
     bookmarkGroup(id) {
@@ -463,7 +481,7 @@ export class CardTreeStore {
                 }
                 return {id, title: "书签暂不可用", unavailable: true};
             }));
-            items.push(...batch);
+            items.push(...batch.map(doc => ({...doc, bookmarkReference: group.id})));
         }
         return items;
     }
@@ -528,6 +546,20 @@ export class CardTreeStore {
     }
 
     previewKey(doc) { return `${doc.notebookId}:${doc.id}:${doc.mtime}`; }
+
+    async preparePreviews(docs, signal = this.controller.signal, limit = 8) {
+        const candidates = docs.filter(doc => !doc.folder && !doc.bookmarkGroup && !doc.unavailable).slice(0, limit);
+        await Promise.all(candidates.map(async doc => {
+            const key = this.previewKey(doc);
+            if (this.previews.has(key)) return;
+            try {
+                const data = await this.api.preview(doc, signal);
+                if (!signal.aborted && !this.disposed) this.previews.set(key, this.parse(data.content));
+            } catch (error) {
+                if (!signal.aborted && !this.disposed) this.previews.set(key, {error: error.message});
+            }
+        }));
+    }
 
     hydrate(doc) {
         const key = this.previewKey(doc);
@@ -789,14 +821,16 @@ export class CardTreeStore {
         if (parent) await this.select(this.documentSelection(parent));
         else {
             // Resolve a restored selection's parent from its sibling list.
+            const generation = this.generation;
             await this.loadBranch(selection.notebookId, parentPath(path));
-            if (this.selection !== selection) return;
+            if (this.generation !== generation) return;
             const resolved = this.documents.get(documentKey(selection.notebookId, path));
             if (resolved) await this.select(this.documentSelection(resolved));
         }
     }
 
-    async refresh(selection = this.selection) {
+    async refresh(selection = this.pendingSelection || this.selection) {
+        const navigating = Boolean(this.pendingSelection);
         const generation = ++this.generation;
         this.controller.abort();
         this.controller = new AbortController();
@@ -810,7 +844,7 @@ export class CardTreeStore {
         this.previewQueue = [];
         this.error = "";
         this.loading = true;
-        this.emit();
+        this.emit(this.selection ? {context: true} : {});
         const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
             if (selection?.id && typeof this.api.blockInfo === "function") {
@@ -831,7 +865,6 @@ export class CardTreeStore {
                 }
             }
             if (signal.aborted || generation !== this.generation || this.disposed) return;
-            this.selection = selection;
             const notebooks = await this.api.notebooks(signal);
             if (signal.aborted || generation !== this.generation || this.disposed) return;
             this.notebooks = notebooks;
@@ -839,13 +872,20 @@ export class CardTreeStore {
             if (notebook) {
                 const sameNotebook = notebook.id === selection?.notebookId;
                 await this.select(sameNotebook ? selection : this.notebookSelection(notebook), {
-                    refresh: sameNotebook || this.activeBookmarkGroupId !== null,
+                    refresh: !navigating && (sameNotebook || this.activeBookmarkGroupId !== null),
                 });
             }
-            else { this.selection = null; this.cards = []; this.loading = false; this.emit(); }
+            else {
+                this.pendingSelection = null;
+                this.selection = null;
+                this.cards = [];
+                this.loading = false;
+                this.emit();
+            }
             await this.loadExpanded();
         } catch (error) {
             if (signal.aborted || generation !== this.generation || this.disposed) return;
+            this.pendingSelection = null;
             this.error = error.message;
             this.loading = false;
             this.emit();

@@ -413,6 +413,7 @@ export class CardTreeView {
         document.addEventListener("click", this.onDocumentClick);
         document.addEventListener("keydown", this.onDocumentKeydown);
         this.root.querySelector(".ct-tree-toggle").addEventListener("click", () => {
+            if (this.treeVisible) this.store.cancelPendingSelection();
             this.setTreeVisible(!this.treeVisible);
             if (this.treeVisible) this.store.loadRecentDocs();
             if (this.narrowView) {
@@ -441,6 +442,10 @@ export class CardTreeView {
         });
         this.search.addEventListener("input", () => this.updateFilter());
         this.unsubscribe = store.subscribe(change => {
+            if (change.navigationPending) {
+                this.cancelBookmarkNavigation();
+                return;
+            }
             const active = document.activeElement;
             const focusMobileTitle = change.selection && this.narrowView &&
                 (active === this.up || active?.closest(".ct-main, .ct-tree-pane")?.closest(".ct-workspace") === this.root);
@@ -473,21 +478,23 @@ export class CardTreeView {
                 if (change.treeSections) this.syncTreeSections();
                 if (change.tree) { this.renderTree(); this.renderStatus(); }
             }
-            else if (change.context) this.renderContext();
-            else {
+            else if (change.context) {
+                this.renderContext();
+                this.renderStatus();
+            } else {
                 const previous = this.renderedSelection;
                 const next = this.store.selection;
                 const fromTree = this.narrowView && this.treeVisible;
                 if (change.selection) {
-                    if (fromTree) this.setTreeVisible(false);
                     this.query = "";
                     this.search.value = "";
                     this.showSearch(false);
                     this.limit = CARD_PAGE_SIZE;
-                    this.scroller.scrollTop = 0;
                 }
                 this.render();
                 if (change.selection && next) {
+                    if (fromTree) this.setTreeVisible(false);
+                    this.scroller.scrollTop = 0;
                     if (fromTree) this.animateNavigation(this.main, 1, 64);
                     else if (previous && (previous.path !== next.path || previous.notebookId !== next.notebookId)) {
                         const returning = previous.notebookId === next.notebookId &&
@@ -727,12 +734,24 @@ export class CardTreeView {
         for (const {article} of this.cardNodes.values()) this.masonryObserver.observe(article);
     }
 
+    layoutMasonryCards() {
+        if (this.root.dataset.layout !== "masonry" || !this.cardNodes.size) return;
+        const {columnGap, gridAutoRows} = window.getComputedStyle(this.grid);
+        const gap = parseFloat(columnGap) || 0;
+        const rowHeight = parseFloat(gridAutoRows) || 1;
+        // Batch reads before writes so the first visible frame already has final row spans.
+        const heights = [...this.cardNodes.values()].map(({article}) => article.getBoundingClientRect().height);
+        [...this.cardNodes.values()].forEach(({article}, index) => {
+            article.style.setProperty("--ct-card-span", String(Math.ceil((heights[index] + gap) / rowHeight)));
+        });
+    }
+
     animateNavigation(pane, direction, distance) {
         this.navigationAnimation?.cancel();
         if (!pane.animate || window.matchMedia?.("(prefers-reduced-motion: reduce)")?.matches) return;
         this.navigationAnimation = pane.animate([
-            {transform: `translateX(${direction * distance}px)`, opacity: .70},
-            {transform: "translateX(0)", opacity: 1},
+            {transform: `translateX(${direction * distance}px)`},
+            {transform: "translateX(0)"},
         ], {duration: 220, easing: "cubic-bezier(.25, 1, .5, 1)"});
     }
 
@@ -1057,9 +1076,7 @@ export class CardTreeView {
             }
             if (parent) selection = this.store.documentSelection(parent);
         }
-        if (!selection) return;
-        await this.store.select(selection);
-        this.focusCard(doc);
+        if (selection && await this.store.select(selection)) this.focusCard(doc);
     }
 
     focusCard(doc) {
@@ -1217,12 +1234,17 @@ export class CardTreeView {
         }
     }
 
+    cancelBookmarkNavigation() {
+        this.bookmarkNavigation?.abort();
+        this.bookmarkNavigation = null;
+    }
+
     clearBookmarkGroup() {
+        this.cancelBookmarkNavigation();
         this.bookmarkController?.abort();
         const wasShowingBookmarks = Boolean(this.bookmarkGroupId);
         this.bookmarkGroupId = null;
         this.bookmarkDocs = [];
-        this.bookmarkLoading = false;
         if (wasShowingBookmarks) {
             this.applyCardLayout();
             this.renderBookmarkTree();
@@ -1240,29 +1262,60 @@ export class CardTreeView {
 
     restoreBookmarkGroup() {
         const id = this.store.activeBookmarkGroupId;
-        if (!this.destroyed && !this.bookmarkGroupId && id) {
+        if (!this.destroyed && !this.bookmarkGroupId && !this.bookmarkNavigation && !this.store.pendingSelection && id) {
             return this.run(() => this.selectBookmarkGroup(id, {restore: true}));
         }
     }
 
     async selectBookmarkGroup(id, {restore = false} = {}) {
-        if (this.destroyed || !this.store.bookmarkGroup(id)) return;
-        this.bookmarkGroupId = id;
+        let group = this.store.bookmarkGroup(id);
+        if (this.destroyed || !group) return;
+        this.cancelBookmarkNavigation();
+        this.store.cancelPendingSelection();
         if (!restore) this.store.setActiveBookmarkGroup(id);
+        let docs = [];
+        if (group.docs.length) {
+            const controller = new AbortController();
+            this.bookmarkNavigation = controller;
+            this.renderStatus();
+            try {
+                // The group can change during a sync while its items are loading.
+                for (;;) {
+                    docs = await this.store.loadBookmarkItems(group, controller.signal);
+                    if (controller.signal.aborted) return;
+                    const latest = this.store.bookmarkGroup(id);
+                    if (!latest) return;
+                    if (latest.docs === group.docs) break;
+                    group = latest;
+                }
+                await this.store.preparePreviews(docs, controller.signal);
+                if (controller.signal.aborted) return;
+            } catch (error) {
+                if (controller.signal.aborted) return;
+                throw error;
+            } finally {
+                if (this.bookmarkNavigation === controller) {
+                    this.bookmarkNavigation = null;
+                    this.renderStatus();
+                }
+            }
+        }
+        this.bookmarkController?.abort();
+        this.bookmarkGroupId = id;
+        this.bookmarkDocs = docs;
+        this.renderBookmarkTree();
         this.applyCardLayout();
         this.query = this.search.value = "";
         this.limit = CARD_PAGE_SIZE;
-        this.scroller.scrollTop = 0;
         const fromTree = !restore && this.narrowView && this.treeVisible;
+        this.renderContext();
+        this.renderCards();
         if (fromTree) this.setTreeVisible(false);
-        this.bookmarkDocs = [];
-        if (restore) this.renderTree();
-        const pending = this.reloadBookmarkGroup();
+        this.scroller.scrollTop = 0;
         if (fromTree) {
             this.animateNavigation(this.main, 1, 64);
             this.mobileTitle.focus({preventScroll: true});
         }
-        await pending;
     }
 
     async reloadBookmarkGroup() {
@@ -1271,20 +1324,16 @@ export class CardTreeView {
         this.bookmarkController?.abort();
         const controller = new AbortController();
         this.bookmarkController = controller;
-        this.bookmarkLoading = group.docs.length > 0 && !this.bookmarkDocs.length;
-        this.renderContext();
-        this.renderCards();
         try {
             const docs = await this.store.loadBookmarkItems(group, controller.signal);
             if (controller.signal.aborted) return;
-            this.bookmarkDocs = docs.map(doc => ({...doc, bookmarkReference: group.id}));
-            this.bookmarkLoading = false;
+            await this.store.preparePreviews(docs, controller.signal);
+            if (controller.signal.aborted) return;
+            this.bookmarkDocs = docs;
+            this.renderContext();
             this.renderCards();
         } catch (error) {
-            if (controller.signal.aborted) return;
-            this.bookmarkLoading = false;
-            this.renderCards();
-            throw error;
+            if (!controller.signal.aborted) throw error;
         }
     }
 
@@ -1601,8 +1650,11 @@ export class CardTreeView {
     renderStatus() {
         const count = this.visibleCards().length;
         const badge = this.root.querySelector(".ct-context-count");
-        const label = this.bookmarkGroupId ? (this.bookmarkLoading ? "正在读取书签" : count + " 项书签") : this.store.loading ? "正在读取子笔记" : this.store.error ? "加载失败" : `${count} 篇${this.query ? "匹配笔记" : "子笔记"}`;
-        badge.textContent = this.bookmarkGroupId ? (this.bookmarkLoading ? "…" : String(count)) : this.store.loading || this.store.error ? (this.store.loading ? "…" : "!") : String(count);
+        const loading = this.store.loading && !this.bookmarkGroupId && !this.store.selection;
+        const failed = !this.bookmarkGroupId && this.store.error;
+        const countLabel = this.bookmarkGroupId ? count + " 项书签" : `${count} 篇${this.query ? "匹配笔记" : "子笔记"}`;
+        const label = loading ? (this.bookmarkNavigation ? "正在读取书签" : "正在读取子笔记") : failed ? "加载失败" : countLabel;
+        badge.textContent = loading ? "…" : failed ? "!" : String(count);
         badge.setAttribute("aria-label", label);
         badge.title = label;
     }
@@ -1625,7 +1677,7 @@ export class CardTreeView {
         this.updateCardPagination(0);
         this.timelineGroups = this.cardLayout === "timeline" ? new Map() : null;
         this.renderStatus();
-        if (this.bookmarkGroupId ? (this.bookmarkLoading && !this.visibleCards().length) : this.store.loading) {
+        if (!this.bookmarkGroupId && this.store.loading && !this.store.selection) {
             for (let i = 0; i < 4; i++) {
                 const skeleton = element("div", "ct-skeleton");
                 skeleton.setAttribute("aria-hidden", "true");
@@ -1681,6 +1733,7 @@ export class CardTreeView {
             if (this.observer) this.observer.observe(node);
             else this.store.hydrate(doc);
         }
+        this.layoutMasonryCards();
     }
 
     loadMoreCards(limit = this.limit + CARD_PAGE_SIZE) {
@@ -1865,6 +1918,7 @@ export class CardTreeView {
         this.destroyed = true;
         this.navigationAnimation?.cancel();
         this.closeCreateDialog(null);
+        this.cancelBookmarkNavigation();
         this.bookmarkController?.abort();
         this.unsubscribe();
         this.observer?.disconnect();
