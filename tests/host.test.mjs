@@ -9,6 +9,8 @@ const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: 
 async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
     const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], emojiPickers: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
+    let allEditors = [];
+    let storedSettings = settings;
     class EventBus {
         listeners = new Map();
         on(type, callback) {
@@ -19,8 +21,8 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         emit(type, detail) { this.listeners.get(type)?.forEach(callback => callback({detail})); }
     }
     class Plugin {
-        async loadData() { return settings; }
-        async saveData(name, data) { calls.saved.push({name, data}); }
+        async loadData() { return storedSettings; }
+        async saveData(name, data) { storedSettings = data; calls.saved.push({name, data}); }
         addTab(options) { calls.tabs.push(options); }
         addDock(options) { calls.docks.push(options); }
         addTopBar() {}
@@ -46,6 +48,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         },
         getFrontend: () => frontend,
         getActiveEditor: () => activeEditor,
+        getAllEditor: () => allEditors,
         openInputDialog: options => calls.inputDialogs.push(options),
         openEmoji: options => calls.emojiPickers.push(options),
         confirm: (...args) => calls.confirmations.push(args),
@@ -83,7 +86,8 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     };
     await plugin.onload();
     plugin.store.start = () => {};
-    return {plugin, calls, dom, setActiveEditor: value => { activeEditor = value; }};
+    return {plugin, calls, dom, setActiveEditor: value => { activeEditor = value; },
+        setAllEditors: value => { allEditors = value; }, setStoredSettings: value => { storedSettings = value; }};
 }
 
 test("mobile clients open a workspace and documents without calling the desktop tab API", async t => {
@@ -145,10 +149,15 @@ test("docks use the frontend layout and update their own font size immediately",
     }
 });
 
-test("the recent document setting switches the sidebar list and its title together", async t => {
+test("recent document settings control the sidebar sort, title and displayed count", async t => {
     const {plugin, calls, dom} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
-    plugin.store.api.recentDocs = async (_signal, sort) => [{rootID: sort, title: sort}];
+    plugin.store.api.post = async (endpoint, {sortBy}) => {
+        assert.equal(endpoint, "/api/storage/getRecentDocs");
+        return [null, ...Array.from({length: 30}, (_, index) => ({
+            rootID: sortBy + "-" + index, title: "文档 " + index,
+        }))];
+    };
     const root = dom.window.document.createElement("div");
     plugin.mount(root, "tab");
     await plugin.store.loadRecentDocs();
@@ -156,6 +165,10 @@ test("the recent document setting switches the sidebar list and its title togeth
     const sidebar = root.querySelector(".ct-recent");
     const toggle = sidebar.querySelector(".ct-tree-section-toggle");
     const select = plugin.setting.items.find(item => item.title === "最近文档").createActionElement();
+    const count = plugin.setting.items.find(item => item.title === "最近文档数量").createActionElement();
+    const rowIds = () => [...sidebar.querySelectorAll("[data-recent-id]")].map(row => row.dataset.recentId);
+    assert.equal(count.value, "10");
+    assert.deepEqual(rowIds(), Array.from({length: 10}, (_, index) => "viewedAt-" + index));
     assert.equal(sidebar.querySelector("select"), null);
     assert.deepEqual([...select.options].map(option => option.textContent), ["最近浏览", "最近修改"]);
     assert.equal(select.value, "viewedAt");
@@ -167,9 +180,23 @@ test("the recent document setting switches the sidebar list and its title togeth
     await new Promise(setImmediate);
     assert.equal(toggle.textContent, "最近修改");
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
-    assert.ok(sidebar.querySelector('[data-recent-id="updated"]'));
+    assert.deepEqual(rowIds(), Array.from({length: 10}, (_, index) => "updated-" + index));
+
+    count.value = "25";
+    count.dispatchEvent(new dom.window.Event("change"));
+    assert.deepEqual(rowIds(), Array.from({length: 25}, (_, index) => "updated-" + index));
+    count.value = "";
+    count.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(count.value, "25");
+    assert.equal(rowIds().length, 25);
     await plugin.flushSettings();
-    assert.equal(calls.saved.at(-1).data.recentSort, "updated");
+    const settings = calls.saved.at(-1).data;
+    assert.equal(settings.recentSort, "updated");
+    assert.equal(settings.recentDocCount, 25);
+
+    const restored = await pluginFor("desktop", settings);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    assert.equal(restored.plugin.setting.items.find(item => item.title === "最近文档数量").createActionElement().value, "25");
 });
 
 test("current-document locate, rename, delete confirmation and native-menu actions use SiYuan APIs", async t => {
@@ -467,6 +494,23 @@ test("desktop workspaces keep opening notes in the right pane", async () => {
     ]);
 });
 
+test("adding the current document from the workspace falls back to the last active open editor", async t => {
+    const {plugin, dom, setActiveEditor, setAllEditors} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const editor = (rootID, time) => ({protyle: {block: {rootID}, model: {parent: {headElement: {dataset: {activetime: time}}}}}});
+    const newest = editor("recent-document", "300");
+    const oldest = editor("older-document", "100");
+    setAllEditors([newest, oldest, {protyle: {block: {rootID: "preview"}}}]);
+    assert.equal(plugin.currentBookmarkDocumentId(), "recent-document");
+    setActiveEditor(oldest);
+    assert.equal(plugin.currentBookmarkDocumentId(), "older-document");
+    setActiveEditor(null);
+    setAllEditors([oldest]);
+    assert.equal(plugin.currentBookmarkDocumentId(), "older-document");
+    setAllEditors([]);
+    assert.equal(plugin.currentBookmarkDocumentId(), undefined);
+});
+
 test("the editor block menu saves block IDs to the same bookmark groups as documents", async t => {
     const {plugin, calls, dom} = await pluginFor("desktop", {treeSections: {bookmarks: false}});
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -495,13 +539,21 @@ test("the editor block menu saves block IDs to the same bookmark groups as docum
     nested.click();
     assert.equal(entries()[0].submenu[1].disabled, true);
     assert.equal(calls.inputDialogs.length, 1);
+    const titleEntries = () => {
+        const items = [];
+        plugin.eventBus.emit("click-editortitleicon", {data: {id: "focused-block", rootID: "root-document"},
+            menu: {addItem: item => items.push(item)}});
+        return items;
+    };
+    titleEntries()[0].submenu[1].click();
     await plugin.flushSettings();
     const saved = calls.saved.at(-1);
     assert.equal(saved.name, "settings.json");
-    assert.deepEqual(Array.from(saved.data.bookmarkGroups[1].docs), ["whole-doc", "selected-block"]);
+    assert.deepEqual(Array.from(saved.data.bookmarkGroups[1].docs), ["whole-doc", "selected-block", "root-document"]);
 
     await plugin.onunload();
     assert.deepEqual(entries(), []);
+    assert.deepEqual(titleEntries(), []);
 });
 
 test("block bookmarks open the target with context or focus mode on desktop and mobile", async t => {
@@ -607,4 +659,68 @@ test("card outlines are opt-in and the chosen color survives reload", async t =>
     assert.equal(restoredColor.disabled, true);
     assert.equal(restored.plugin.store.settings().cardBorderEnabled, false);
     assert.equal(restored.plugin.store.settings().cardBorderColor, "#357683");
+});
+
+
+test("SiYuan storage and sync notifications update the sidebar without resaving bookmarks", async t => {
+    const initial = {id: "reading", name: "旧分组", parentId: null, docs: ["old"]};
+    const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {
+        bookmarkGroups: [initial], expandedBookmarkGroups: [initial.id], activeBookmarkGroupId: initial.id,
+    });
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const element = dom.window.document.createElement("div");
+    calls.docks[0].init.call({element});
+    clearTimeout(plugin.saveTimer);
+    await plugin.flushSettings();
+    const saves = calls.saved.length;
+    const updated = {...initial, name: "同步后的分组", docs: ["new", "another"], colors: {new: "blue"}};
+    setStoredSettings({bookmarkGroups: [updated]});
+    plugin.eventBus.emit("sync-end");
+    await plugin.writeQueue;
+    const groupLabel = element.querySelector("[data-bookmark-group]");
+    assert.equal(groupLabel.querySelector(".ct-tree-text").textContent, "同步后的分组");
+    assert.equal(groupLabel.querySelector(".ct-tree-count").textContent, "2");
+    assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["new", "another"]);
+    assert.equal(plugin.store.bookmarkColor(initial.id, "new"), "blue");
+    assert.equal(plugin.store.activeBookmarkGroupId, initial.id);
+    assert.equal(calls.saved.length, saves);
+
+    setStoredSettings("");
+    await plugin.onDataChanged();
+    assert.ok(plugin.store.bookmarkGroup(initial.id));
+    setStoredSettings({bookmarkGroups: []});
+    await plugin.onDataChanged("overwrite");
+    assert.equal(plugin.store.activeBookmarkGroupId, null);
+    assert.equal(plugin.store.expandedBookmarkGroups.size, 0);
+    assert.equal(element.querySelector("[data-bookmark-group]"), null);
+    assert.equal(calls.saved.length, saves);
+});
+
+test("saving view preferences does not replace newer bookmarks already on disk", async t => {
+    const initial = {id: "group", name: "阅读", docs: ["old"]};
+    const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {bookmarkGroups: [initial]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.store.setCardDensity("compact");
+    setStoredSettings({bookmarkGroups: [{...initial, docs: ["remote"]}]});
+    await plugin.flushSettings();
+    const {data} = calls.saved.at(-1);
+    assert.equal(data.cardDensity, "compact");
+    assert.deepEqual(Array.from(data.bookmarkGroups[0].docs), ["remote"]);
+    assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["remote"]);
+});
+
+test("a late sync read cannot replace a newer local bookmark edit", async t => {
+    const initial = {id: "group", name: "阅读", docs: ["old"]};
+    const {plugin, calls, dom} = await pluginFor("desktop", {bookmarkGroups: [initial]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    let finishRead;
+    plugin.loadData = () => new Promise(resolve => { finishRead = resolve; });
+    const sync = plugin.onDataChanged("sync");
+    await new Promise(setImmediate);
+    plugin.store.setBookmark(initial.id, "local", true);
+    finishRead({bookmarkGroups: [{...initial, docs: ["remote"]}]});
+    await sync;
+    await plugin.flushSettings();
+    assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["old", "local"]);
+    assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);
 });

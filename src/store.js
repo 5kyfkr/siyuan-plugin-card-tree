@@ -7,7 +7,10 @@ export const MAX_CARD_HEIGHT = 640;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 18;
 export const CARD_TITLE_LINES = ["auto", "1", "2", "3"];
+export const BOOKMARK_COLORS = {red: "红色", orange: "橙色", green: "绿色", blue: "蓝色", purple: "紫色"};
 export const RECENT_DOC_LABELS = {viewedAt: "最近浏览", updated: "最近修改"};
+export const DEFAULT_RECENT_DOC_COUNT = 10;
+export const MAX_RECENT_DOC_COUNT = 256;
 const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
 const DEFAULT_DESKTOP_FONT_SIZE = 13;
 const DEFAULT_MOBILE_FONT_SIZE = 12;
@@ -30,6 +33,23 @@ function normalizeFontSize(value, fallback) {
     return number;
 }
 
+function normalizeRecentDocCount(value, fallback = DEFAULT_RECENT_DOC_COUNT) {
+    const count = typeof value === "string" ? Number(value) : value;
+    return Number.isInteger(count) && count >= 1 && count <= MAX_RECENT_DOC_COUNT ? count : fallback;
+}
+
+const validBookmarkGroup = group => group?.id && typeof group.name === "string" && Array.isArray(group.docs);
+
+function withoutBookmark(group, blockId) {
+    const next = {...group, docs: group.docs.filter(id => id !== blockId)};
+    if (group.colors && Object.hasOwn(group.colors, blockId)) {
+        next.colors = {...group.colors};
+        delete next.colors[blockId];
+        if (!Object.keys(next.colors).length) delete next.colors;
+    }
+    return next;
+}
+
 export class CardTreeStore {
     constructor(api, settings = {}, persist = () => {}, parse = extractPreview) {
         this.api = api;
@@ -37,17 +57,19 @@ export class CardTreeStore {
         this.parse = parse;
         this.notebooks = [];
         this.bookmarkGroups = Array.isArray(settings.bookmarkGroups)
-            ? settings.bookmarkGroups.filter(group => group?.id && typeof group.name === "string" && Array.isArray(group.docs))
+            ? settings.bookmarkGroups.filter(validBookmarkGroup)
             : [];
         this.expandedBookmarkGroups = new Set(Array.isArray(settings.expandedBookmarkGroups)
             ? settings.expandedBookmarkGroups.filter(id => this.bookmarkGroup(id))
             : []);
         this.activeBookmarkGroupId = this.bookmarkGroup(settings.activeBookmarkGroupId)?.id ?? null;
         this.treeVisibility = {...settings.treeVisibility};
+        this.documentColors = {...settings.documentColors};
         this.pinnedDocs = [];
         this.recentDocs = [];
         this.pinnedDocsSupported = false;
         this.recentSort = settings.recentSort === "updated" ? "updated" : "viewedAt";
+        this.recentDocCount = normalizeRecentDocCount(settings.recentDocCount);
         this.selection = null;
         this.cards = [];
         this.branches = new Map();
@@ -110,7 +132,9 @@ export class CardTreeStore {
             expandedBookmarkGroups: [...this.expandedBookmarkGroups],
             activeBookmarkGroupId: this.activeBookmarkGroupId,
             treeVisibility: {...this.treeVisibility},
+            documentColors: this.documentColors,
             recentSort: this.recentSort,
+            recentDocCount: this.recentDocCount,
             sort: this.sort,
             cardDensity: this.cardDensity,
             cardTitleLines: this.cardTitleLines,
@@ -126,7 +150,7 @@ export class CardTreeStore {
         };
     }
 
-    save() { this.persist(this.settings()); }
+    save(bookmarksChanged = false) { this.persist(this.settings(), bookmarksChanged); }
 
     async start() {
         if (this.started || this.disposed) return;
@@ -298,7 +322,18 @@ export class CardTreeStore {
 
     changeBookmarkGroups(groups) {
         this.bookmarkGroups = groups;
-        this.save();
+        this.save(true);
+        this.emit({bookmarks: true});
+    }
+
+    applySyncedBookmarkGroups(groups) {
+        if (!Array.isArray(groups) || !groups.every(validBookmarkGroup) ||
+            JSON.stringify(groups) === JSON.stringify(this.bookmarkGroups)) return;
+        this.bookmarkGroups = groups;
+        for (const id of this.expandedBookmarkGroups) {
+            if (!this.bookmarkGroup(id)) this.expandedBookmarkGroups.delete(id);
+        }
+        if (!this.bookmarkGroup(this.activeBookmarkGroupId)) this.activeBookmarkGroupId = null;
         this.emit({bookmarks: true});
     }
 
@@ -355,11 +390,60 @@ export class CardTreeStore {
     }
 
     setBookmark(groupId, blockId, present) {
+        if (present) return this.addBookmarks(groupId, [blockId]);
         const group = this.bookmarkGroup(groupId);
-        // Keep the existing storage key: a document ID is also its root block ID.
-        if (!group || !blockId || group.docs.includes(blockId) === present) return;
-        const docs = present ? [...group.docs, blockId] : group.docs.filter(id => id !== blockId);
-        this.updateBookmarkGroup(groupId, {docs});
+        if (!group?.docs.includes(blockId)) return;
+        this.changeBookmarkGroups(this.bookmarkGroups.map(entry => entry === group ? withoutBookmark(group, blockId) : entry));
+    }
+
+    addBookmarks(groupId, blockIds) {
+        const group = this.bookmarkGroup(groupId);
+        if (!group) return 0;
+        const existing = new Set(group.docs);
+        const added = [...new Set(blockIds)].filter(id => id && !existing.has(id));
+        if (added.length) this.updateBookmarkGroup(groupId, {docs: [...group.docs, ...added]});
+        return added.length;
+    }
+
+    documentColor(id) {
+        const color = this.documentColors[id];
+        return Object.hasOwn(BOOKMARK_COLORS, color) ? color : "";
+    }
+
+    setDocumentColor(id, color) {
+        if (!id || (color && !Object.hasOwn(BOOKMARK_COLORS, color)) || this.documentColor(id) === color) return;
+        const colors = {...this.documentColors};
+        if (color) colors[id] = color;
+        else delete colors[id];
+        this.documentColors = colors;
+        this.save();
+        this.emit({documentColor: id});
+    }
+
+    bookmarkColor(groupId, blockId) {
+        const color = this.bookmarkGroup(groupId)?.colors?.[blockId];
+        return Object.hasOwn(BOOKMARK_COLORS, color) ? color : "";
+    }
+
+    setBookmarkColor(groupId, blockId, color) {
+        const group = this.bookmarkGroup(groupId);
+        if (!group?.docs.includes(blockId) || (color && !Object.hasOwn(BOOKMARK_COLORS, color)) ||
+            this.bookmarkColor(groupId, blockId) === color) return;
+        const colors = {...group.colors};
+        if (color) colors[blockId] = color;
+        else delete colors[blockId];
+        this.updateBookmarkGroup(groupId, {colors});
+    }
+
+    moveBookmark(fromId, toId, blockId) {
+        const from = this.bookmarkGroup(fromId);
+        const to = this.bookmarkGroup(toId);
+        if (!from?.docs.includes(blockId) || !to || from === to) return;
+        let target = to.docs.includes(blockId) ? to : {...to, docs: [...to.docs, blockId]};
+        const color = this.bookmarkColor(fromId, blockId);
+        if (color && !this.bookmarkColor(toId, blockId)) target = {...target, colors: {...to.colors, [blockId]: color}};
+        const source = withoutBookmark(from, blockId);
+        this.changeBookmarkGroups(this.bookmarkGroups.map(group => group === from ? source : group === to ? target : group));
     }
 
     async loadBookmarkItems(group, signal) {
@@ -397,6 +481,14 @@ export class CardTreeStore {
         this.save();
         this.emit({recent: true});
         await this.loadRecentDocs();
+    }
+
+    setRecentDocCount(value) {
+        const count = normalizeRecentDocCount(value, this.recentDocCount);
+        if (count === this.recentDocCount) return;
+        this.recentDocCount = count;
+        this.save();
+        this.emit({recent: true});
     }
 
     collapseTree() {

@@ -1,6 +1,6 @@
-import {Plugin, Setting, Dialog, confirm, getActiveEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
+import {Plugin, Setting, Dialog, confirm, getActiveEditor, getAllEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
-import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, RECENT_DOC_LABELS} from "./store.js";
+import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {nativeTreeSelection} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
@@ -22,6 +22,7 @@ export default class CardTreePlugin extends Plugin {
         this.pendingLocate = null;
         this.storeStartPromise = null;
         this.pendingSettings = null;
+        this.pendingBookmarkSave = false;
         this.writeQueue = Promise.resolve();
         this.frontend = getFrontend();
         this.mobile = ["mobile", "browser-mobile"].includes(this.frontend);
@@ -30,7 +31,7 @@ export default class CardTreePlugin extends Plugin {
         try { settings = await this.loadData(SETTINGS_FILE) || {}; }
         catch (error) { console.warn("[card-tree] Settings could not be loaded", error); }
         if (this.disposed) return;
-        this.store = new CardTreeStore(new KernelAPI(), settings, data => this.scheduleSave(data));
+        this.store = new CardTreeStore(new KernelAPI(), settings, (data, bookmarksChanged) => this.scheduleSave(data, bookmarksChanged));
         this.hoverPreview = new NativeTreeHoverPreview(this.store.api, this.eventBus);
         this.hoverPreview.setEnabled(!this.mobile && this.store.hoverPreviewEnabled);
         this.cardHeightDrafts = {cardHeight: this.store.cardHeight, compactCardHeight: this.store.compactCardHeight};
@@ -126,6 +127,25 @@ export default class CardTreePlugin extends Plugin {
             },
         });
         this.setting.addItem({
+            title: "最近文档数量",
+            description: `设置「最近浏览」或「最近修改」的最多显示条数，范围 1–${MAX_RECENT_DOC_COUNT}，默认 ${DEFAULT_RECENT_DOC_COUNT} 条。`,
+            createActionElement: () => {
+                const input = document.createElement("input");
+                input.className = "b3-text-field";
+                input.type = "number";
+                input.min = "1";
+                input.max = String(MAX_RECENT_DOC_COUNT);
+                input.step = "1";
+                input.value = String(this.store.recentDocCount);
+                input.setAttribute("aria-label", "最近文档数量");
+                input.addEventListener("change", () => {
+                    this.store.setRecentDocCount(input.value);
+                    input.value = String(this.store.recentDocCount);
+                });
+                return input;
+            },
+        });
+        this.setting.addItem({
             title: "卡片标题行数",
             description: "自动模式根据卡片密度和高度决定标题的最大行数。",
             createActionElement: () => {
@@ -216,8 +236,16 @@ export default class CardTreePlugin extends Plugin {
         this.eventBus.on("switch-protyle", this.onRecentDoc);
         this.onBlockMenu = ({detail}) => this.addBlockBookmarkMenu(detail);
         this.eventBus.on("click-blockicon", this.onBlockMenu);
+        this.onDocumentMenu = ({detail}) => this.addBookmarkMenu(detail?.menu, detail?.data?.rootID, "文档");
+        this.eventBus.on("click-editortitleicon", this.onDocumentMenu);
         this.eventBus.on("ws-main", this.onWS);
-        this.eventBus.on("sync-end", this.onSync);
+        this.onSyncEnd = () => {
+            this.onSync();
+            return this.onDataChanged();
+        };
+        this.eventBus.on("sync-end", this.onSyncEnd);
+        this.onWindowFocus = () => { if (this.views.size) void this.onDataChanged(); };
+        window.addEventListener("focus", this.onWindowFocus);
         this.eventBus.on("opened-notebook", this.onSync);
         this.eventBus.on("closed-notebook", this.onSync);
         document.addEventListener("click", this.onNativeClick, true);
@@ -255,11 +283,12 @@ export default class CardTreePlugin extends Plugin {
             }) : undefined,
             workspace: () => this.openWorkspace(),
             settings: () => this.openSetting(),
-            currentDocumentId: () => getActiveEditor(false)?.protyle?.block?.rootID,
+            currentDocumentId: () => this.currentBookmarkDocumentId(),
             confirmBookmarkGroupRemoval: remove => confirm("删除书签组", "将移除此组及下级分组的书签记录，不会删除原文档或块。", remove),
             locate: () => this.locateCurrentDocument(view),
             rename: doc => this.renameDocument(doc),
             delete: doc => this.confirmDeleteDocument(doc),
+            notice: message => showMessage(message, 2500, "info"),
             error: error => showMessage(error.message, 5000, "error"),
             menuError: error => showMessage("无法打开文档菜单：" + error.message, 3500, "error"),
             pin: async (doc, pinned) => {
@@ -285,6 +314,24 @@ export default class CardTreePlugin extends Plugin {
             this.pendingLocate = null;
             Promise.resolve(this.storeStartPromise).then(() => this.revealDocument(pending, view));
         }
+    }
+
+    currentBookmarkDocumentId() {
+        const active = getActiveEditor(false)?.protyle?.block?.rootID;
+        if (active) return active;
+        // A custom workspace tab can be active while the document tabs are still open.
+        let latestId;
+        let latestTime = 0;
+        for (const editor of getAllEditor?.() || []) {
+            const protyle = editor?.protyle;
+            const time = Number(protyle?.model?.parent?.headElement?.dataset?.activetime);
+            const id = protyle?.block?.rootID;
+            if (id && time > latestTime) {
+                latestId = id;
+                latestTime = time;
+            }
+        }
+        return latestId;
     }
 
     async locateCurrentDocument(view) {
@@ -319,8 +366,11 @@ export default class CardTreePlugin extends Plugin {
 
     addBlockBookmarkMenu({menu, blockElements} = {}) {
         if (this.disposed || blockElements?.length !== 1) return;
-        const id = blockElements[0]?.getAttribute("data-node-id");
-        if (!id || !menu) return;
+        this.addBookmarkMenu(menu, blockElements[0]?.getAttribute("data-node-id"), "块");
+    }
+
+    addBookmarkMenu(menu, id, kind) {
+        if (this.disposed || !id || !menu) return;
         const targets = this.store.bookmarkTargets(id);
         const item = {id: "card-tree-add-block-bookmark", icon: "iconBookmark", label: "添加到书签组"};
         if (targets.length) {
@@ -335,7 +385,7 @@ export default class CardTreePlugin extends Plugin {
             item.label += "…";
             item.click = () => {
                 openInputDialog({
-                    title: "新建书签组并添加块",
+                    title: "新建书签组并添加" + kind,
                     placeholder: "输入书签组名称",
                     confirmText: "创建",
                     onConfirm: (value, dialog) => {
@@ -485,20 +535,53 @@ export default class CardTreePlugin extends Plugin {
         }, 500);
     }
 
-    scheduleSave(settings) {
+    scheduleSave(settings, bookmarksChanged) {
         this.pendingSettings = settings;
+        this.pendingBookmarkSave ||= bookmarksChanged;
         clearTimeout(this.saveTimer);
-        this.saveTimer = setTimeout(() => this.flushSettings(), 400);
+        // Commit bookmark edits promptly so the next SiYuan sync can include them.
+        this.saveTimer = setTimeout(() => this.flushSettings(), this.pendingBookmarkSave ? 0 : 400);
+    }
+
+    queueSettingsTask(task) {
+        this.writeQueue = this.writeQueue.then(task).catch(error => {
+            console.warn("[card-tree] Settings could not be updated", error);
+        });
+        return this.writeQueue;
+    }
+
+    onDataChanged() {
+        if (this.disposed || !this.store || this.pendingBookmarkSave) return this.writeQueue;
+        const groups = this.store.bookmarkGroups;
+        return this.queueSettingsTask(async () => {
+            if (this.disposed || groups !== this.store.bookmarkGroups) return;
+            const settings = await this.loadData(SETTINGS_FILE);
+            if (!this.disposed && groups === this.store.bookmarkGroups) {
+                this.store.applySyncedBookmarkGroups(settings?.bookmarkGroups);
+            }
+        });
     }
 
     flushSettings() {
         if (!this.pendingSettings) return this.writeQueue;
         const settings = this.pendingSettings;
+        const bookmarksChanged = this.pendingBookmarkSave;
         this.pendingSettings = null;
-        this.writeQueue = this.writeQueue.then(() => this.saveData(SETTINGS_FILE, settings)).catch(error => {
-            console.warn("[card-tree] Settings could not be saved", error);
+        this.pendingBookmarkSave = false;
+        return this.queueSettingsTask(async () => {
+            if (!bookmarksChanged) {
+                // A navigation or appearance save can be queued before a remote bookmark update.
+                const latest = await this.loadData(SETTINGS_FILE);
+                if (Array.isArray(latest?.bookmarkGroups)) {
+                    if (!this.disposed && settings.bookmarkGroups === this.store.bookmarkGroups) {
+                        this.store.applySyncedBookmarkGroups(latest.bookmarkGroups);
+                    }
+                    settings.bookmarkGroups = latest.bookmarkGroups;
+                }
+            }
+            const response = await this.saveData(SETTINGS_FILE, settings);
+            if (response?.code) throw new Error(response.msg || "保存插件数据失败");
         });
-        return this.writeQueue;
     }
 
     async onunload() {
@@ -519,12 +602,14 @@ export default class CardTreePlugin extends Plugin {
         document.removeEventListener("click", this.onNativeClick, true);
         if (this.onWS) this.eventBus.off("ws-main", this.onWS);
         if (this.onBlockMenu) this.eventBus.off("click-blockicon", this.onBlockMenu);
+        if (this.onDocumentMenu) this.eventBus.off("click-editortitleicon", this.onDocumentMenu);
         if (this.onRecentDoc) {
             this.eventBus.off("loaded-protyle-static", this.onRecentDoc);
             this.eventBus.off("switch-protyle", this.onRecentDoc);
         }
         if (this.onSync) {
-            this.eventBus.off("sync-end", this.onSync);
+            this.eventBus.off("sync-end", this.onSyncEnd);
+            window.removeEventListener("focus", this.onWindowFocus);
             this.eventBus.off("opened-notebook", this.onSync);
             this.eventBus.off("closed-notebook", this.onSync);
         }

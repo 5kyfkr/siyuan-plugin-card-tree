@@ -192,3 +192,26 @@ test("deleting the selected document returns to the nearest surviving parent", a
     assert.equal(store.selection.id, "");
     assert.deepEqual(store.cards.map(doc => doc.id), ["b"]);
 });
+
+
+test("moving a bookmark persists both memberships and preserves card colors", () => {
+    const groups = [
+        {id: "from", name: "Source", docs: ["a", "b"]},
+        {id: "to", name: "Target", docs: ["b"], colors: {b: "green"}},
+    ];
+    const saved = [];
+    const store = new CardTreeStore({}, {bookmarkGroups: groups}, settings => saved.push(settings));
+    store.setBookmarkColor("from", "a", "blue");
+    store.setBookmarkColor("from", "b", "red");
+    store.moveBookmark("from", "to", "a");
+    assert.equal(saved.length, 3);
+    assert.deepEqual(saved[2].bookmarkGroups.map(group => group.docs), [["b"], ["b", "a"]]);
+    assert.equal(store.bookmarkColor("to", "a"), "blue");
+    store.moveBookmark("from", "to", "b");
+    assert.equal(saved.length, 4);
+    assert.deepEqual(saved[3].bookmarkGroups.map(group => group.docs), [[], ["b", "a"]]);
+    assert.equal(store.bookmarkColor("to", "b"), "green");
+    assert.equal(store.bookmarkColor("from", "b"), "");
+    store.setBookmarkColor("to", "a", "");
+    assert.equal(store.bookmarkColor("to", "a"), "");
+});

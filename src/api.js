@@ -1,3 +1,5 @@
+import {documentIdFromPath} from "./bookmark-input.js";
+
 const FOLDER_ATTRIBUTE = "custom-nn-folder";
 
 export class KernelAPI {
@@ -41,7 +43,7 @@ export class KernelAPI {
         const docs = await this.post("/api/storage/getRecentDocs", {
             sortBy: sortBy === "updated" ? "updated" : "viewedAt",
         }, signal);
-        return (docs || []).filter(doc => doc?.rootID).slice(0, 20);
+        return (docs || []).filter(doc => doc?.rootID);
     }
 
     async pinnedDocs(signal) {
@@ -74,6 +76,14 @@ export class KernelAPI {
             folder: attributes?.[file.id]?.[FOLDER_ATTRIBUTE] === "1",
             subFileCount: Number(file.subFileCount) || 0,
         }));
+    }
+
+    async searchDocuments(query, signal) {
+        const results = await this.post("/api/filetree/searchDocs", {k: query}, signal);
+        return (results || []).flatMap(result => {
+            const id = documentIdFromPath(result?.path);
+            return id ? [{id, title: result.title || "未命名文档", path: result.hPath}] : [];
+        });
     }
 
     async preview(doc, signal) {

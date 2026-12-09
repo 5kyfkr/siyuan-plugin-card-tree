@@ -1,7 +1,8 @@
+import {canDropBookmark, clipboardBookmarkId, draggedBookmarks} from "./bookmark-input.js";
 import {documentKey, documentUpdateTime, parentPath} from "./content.js";
 import {menuIcon} from "./menu-icons.js";
 import {overlayScrollbar} from "./scrollbar.js";
-import {RECENT_DOC_LABELS} from "./store.js";
+import {BOOKMARK_COLORS, RECENT_DOC_LABELS} from "./store.js";
 
 const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 const CARD_PAGE_SIZE = 40;
@@ -12,6 +13,8 @@ const contextIcons = {
     "create-child": "file-plus", "create-folder": "folder-plus", "open-folder-doc": "file-text",
     "bookmark-add": "bookmark-simple", "bookmark-remove": "folder-minus", "bookmark-create": "folder-plus",
     "bookmark-icon": "smiley", "bookmark-rename": "pencil-simple", "bookmark-move": "arrow-square-out", "bookmark-add-current": "bookmark-simple",
+    "bookmark-add-document": "file-plus", "bookmark-add-clipboard": "clipboard",
+    "bookmark-move-item": "arrow-square-out",
     "bookmark-delete": "trash", pin: "push-pin", unpin: "push-pin-slash", rename: "pencil-simple", delete: "trash",
     "native-menu": "list-dashes", "notebook-document-menu": "file-text",
 };
@@ -173,11 +176,11 @@ export class CardTreeView {
                         <div class="ct-tree-scroll ct-sidebar-scroll" tabindex="0" role="region" aria-label="侧栏滚动区域">
                             <section class="ct-tree-section ct-recent" hidden>
                                 <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconHistory"></use></svg><span class="ct-recent-title"></span></button>
-                                <div class="ct-scroll-area ct-tree-section-content"><div class="ct-tree-scroll" tabindex="0" role="region" aria-label="最近文档滚动区域"><ul class="ct-tree ct-recent-list"></ul></div></div>
+                                <ul class="ct-tree ct-tree-section-content ct-recent-list"></ul>
                             </section>
                             <section class="ct-tree-section ct-pinned" hidden>
                                 <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconPin"></use></svg>置顶文档</button>
-                                <div class="ct-scroll-area ct-tree-section-content"><div class="ct-tree-scroll" tabindex="0" role="region" aria-label="置顶文档滚动区域"><ul class="ct-tree ct-pinned-tree" role="tree" aria-label="置顶文档"></ul></div></div>
+                                <ul class="ct-tree ct-tree-section-content ct-pinned-tree" role="tree" aria-label="置顶文档"></ul>
                             </section>
                             <section class="ct-tree-section ct-bookmarks">
                                 <div class="ct-tree-heading"><button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconBookmark"></use></svg>书签</button><button type="button" class="ct-button ct-bookmark-add" title="新建书签组" aria-label="新建书签组"><svg aria-hidden="true"><use href="#iconAdd"></use></svg></button></div>
@@ -196,12 +199,13 @@ export class CardTreeView {
                 </main>
             </div>
             <div class="ct-context-menu" role="menu" hidden></div>
-            <div class="ct-context-menu ct-bookmark-submenu" role="menu" aria-label="添加到书签组" hidden></div>
+            <div class="ct-context-menu ct-bookmark-submenu" role="menu" popover="manual" hidden></div>
             <div class="ct-create-dialog" role="dialog" aria-modal="true" aria-labelledby="ct-create-dialog-title" hidden>
                 <div class="ct-create-dialog-card">
                     <h3 id="ct-create-dialog-title">新建子笔记</h3>
                     <select class="b3-select ct-create-dialog-choice" aria-label="目标书签组" hidden></select>
                     <input class="ct-create-dialog-input" type="text" maxlength="128" placeholder="输入笔记标题" />
+                    <div class="ct-bookmark-search-results" aria-label="匹配文档" hidden></div>
                     <div class="ct-create-dialog-actions"><button type="button" class="ct-button ct-create-cancel">取消</button><button type="button" class="ct-button ct-create-confirm">创建</button></div>
                 </div>
             </div>`;
@@ -236,12 +240,22 @@ export class CardTreeView {
         this.grid = root.querySelector(".ct-grid");
         this.scroller = root.querySelector(".ct-card-scroll");
         this.moreCards = this.scroller.querySelector(".ct-more");
+        if (!this.mobile) {
+            for (const area of [this.bookmarkTree, this.scroller]) {
+                area.addEventListener("dragover", event => this.handleBookmarkDrop(event));
+                area.addEventListener("drop", event => this.handleBookmarkDrop(event));
+                area.addEventListener("dragleave", event => {
+                    if (this.bookmarkDropTarget && area.contains(this.bookmarkDropTarget) &&
+                        !this.bookmarkDropTarget.contains(event.relatedTarget)) this.setBookmarkDropTarget(null);
+                });
+            }
+        }
         if (typeof IntersectionObserver !== "undefined") {
             this.pageObserver = new IntersectionObserver(([entry]) => {
                 if (entry.isIntersecting) this.loadMoreCards();
             }, {root: this.scroller});
         }
-        this.scrollbarCleanups = [this.scroller, ...this.treePane.querySelectorAll(".ct-tree-scroll")].map(overlayScrollbar);
+        this.scrollbarCleanups = [this.scroller, this.treePane.querySelector(".ct-sidebar-scroll")].map(overlayScrollbar);
         this.breadcrumb = root.querySelector(".ct-breadcrumb");
         this.search = root.querySelector(".ct-search-input");
         this.sort = root.querySelector(".ct-sort");
@@ -259,7 +273,13 @@ export class CardTreeView {
         this.contextMenu = root.querySelector(".ct-context-menu");
         this.bookmarkSubmenu = root.querySelector(".ct-bookmark-submenu");
         this.scroller.addEventListener("scroll", () => this.hideContextMenu());
+        this.main.addEventListener("contextmenu", event => {
+            if (event.defaultPrevented || event.target.closest(".ct-card, button, a, input, select, textarea, .ct-scrollbar")) return;
+            const group = this.store.bookmarkGroup(this.bookmarkGroupId);
+            this.showContextMenu(group ? {id: group.id, bookmarkGroup: true} : this.store.selection, event, null, true);
+        });
         this.createDialog = root.querySelector(".ct-create-dialog");
+        this.bookmarkSearchResults = this.createDialog.querySelector(".ct-bookmark-search-results");
         this.createInput = root.querySelector(".ct-create-dialog-input");
         this.createChoice = root.querySelector(".ct-create-dialog-choice");
         this.createResolve = null;
@@ -273,12 +293,18 @@ export class CardTreeView {
             const action = item?.dataset.menuAction;
             const doc = this.contextMenuDoc;
             if (!action || !doc) return;
-            if (action === "bookmark-add" && this.store.bookmarkGroups.length) {
-                if (this.bookmarkSubmenu.hidden) this.showBookmarkSubmenu(item, doc);
-                else this.hideBookmarkSubmenu(true);
+            if (item.getAttribute("aria-disabled") === "true") return;
+            if (item.getAttribute("aria-haspopup") === "menu") {
+                this.showBookmarkSubmenu(item, true);
                 return;
             }
             const trigger = this.contextMenuTrigger;
+            if (action === "card-color") {
+                this.hideContextMenu(true);
+                if (doc.bookmarkReference) this.store.setBookmarkColor(doc.bookmarkReference, doc.id, item.dataset.color);
+                else this.store.setDocumentColor(doc.id, item.dataset.color);
+                return;
+            }
             const bounds = this.contextMenu.getBoundingClientRect();
             const position = event.clientX || event.clientY
                 ? {x: event.clientX, y: event.clientY}
@@ -307,16 +333,27 @@ export class CardTreeView {
         this.bookmarkSubmenu.addEventListener("click", event => {
             const item = event.target.closest("[data-menu-action]");
             if (!item) return;
-            if (item.dataset.menuAction === "bookmark-back") return this.hideBookmarkSubmenu(true);
             const doc = this.contextMenuDoc;
-            if (!doc || item.getAttribute("aria-disabled") === "true") return;
+            const groupId = item.dataset.groupId;
+            if (!doc || !groupId || item.getAttribute("aria-disabled") === "true") return;
             this.hideContextMenu(true);
-            this.store.setBookmark(item.dataset.groupId, doc.id, true);
+            if (doc.bookmarkReference) this.store.moveBookmark(doc.bookmarkReference, groupId, doc.id);
+            else this.store.setBookmark(groupId, doc.id, true);
         });
+        this.contextMenu.addEventListener("pointerover", event => {
+            if (this.mobile || event.pointerType === "touch") return;
+            const trigger = event.target.closest('[aria-haspopup="menu"][data-menu-action]');
+            if (trigger) this.showBookmarkSubmenu(trigger);
+            else if (this.submenuTrigger) this.scheduleBookmarkSubmenuClose();
+        });
+        for (const menu of [this.contextMenu, this.bookmarkSubmenu]) {
+            menu.addEventListener("pointerleave", () => this.scheduleBookmarkSubmenuClose());
+        }
+        this.bookmarkSubmenu.addEventListener("pointerenter", () => clearTimeout(this.submenuCloseTimer));
         this.contextMenu.addEventListener("keydown", event => {
-            if (event.key === "ArrowRight" && event.target.matches('[data-menu-action="bookmark-add"][aria-haspopup]')) {
+            if (event.key === "ArrowRight" && event.target.matches('[aria-haspopup="menu"][data-menu-action]')) {
                 event.preventDefault();
-                this.showBookmarkSubmenu(event.target, this.contextMenuDoc);
+                this.showBookmarkSubmenu(event.target, true);
             }
         });
         this.bookmarkSubmenu.addEventListener("keydown", event => {
@@ -361,7 +398,14 @@ export class CardTreeView {
                 } else if (event.target === this.search) this.showSearch(false, true);
             }
             if (event.key === "Escape" && !this.createDialog.hidden) this.closeCreateDialog(null);
-            if (event.key === "Enter" && !this.createDialog.hidden) {
+            if (event.key === "Enter" && !event.isComposing && !this.createDialog.hidden && this.createDialog.contains(event.target)) {
+                if (this.bookmarkSearch) {
+                    if (event.target === this.createInput) {
+                        event.preventDefault();
+                        this.bookmarkSearchResults.querySelector("button")?.click();
+                    }
+                    return;
+                }
                 event.preventDefault();
                 this.closeCreateDialog(this.createInput.hidden ? this.createChoice.value : this.createInput.value);
             }
@@ -403,6 +447,15 @@ export class CardTreeView {
             if (change.settings) {
                 this.applyAppearance();
                 this.syncDensityControls();
+                return;
+            }
+            if (change.documentColor) {
+                const color = this.store.documentColor(change.documentColor);
+                for (const node of this.root.querySelectorAll("[data-color-document-id]")) {
+                    if (node.dataset.colorDocumentId !== change.documentColor) continue;
+                    if (color) node.dataset.cardColor = color;
+                    else delete node.dataset.cardColor;
+                }
                 return;
             }
             if (change.cardLayout) {
@@ -713,8 +766,10 @@ export class CardTreeView {
         else this.up.hidden = true;
     }
 
-    showContextMenu(doc, event, trigger) {
+    showContextMenu(doc, event, trigger, background = false) {
+        const readOnly = Boolean(window.siyuan?.config?.readonly);
         if (!doc?.notebookId && !doc?.bookmarkGroup && !doc?.bookmarkReference) return;
+        if (background && !doc.bookmarkGroup && (doc.unavailable || readOnly)) return;
         event.preventDefault();
         event.stopPropagation();
         if (trigger && this.contextMenuTrigger === trigger && event.type === "click") {
@@ -733,43 +788,53 @@ export class CardTreeView {
             return item;
         };
         const appendBookmarkTarget = () => {
-            const hasGroups = this.store.bookmarkGroups.length > 0;
-            const item = appendItem("bookmark-add", hasGroups ? "添加到书签组" : "添加到书签组…");
-            if (hasGroups) {
+            const move = Boolean(doc.bookmarkReference);
+            const hasTargets = this.store.bookmarkGroups.some(group => group.id !== doc.bookmarkReference);
+            const item = appendItem(move ? "bookmark-move-item" : "bookmark-add",
+                move ? "移动到其他书签组" : hasTargets ? "添加到书签组" : "添加到书签组…");
+            if (hasTargets) {
                 item.setAttribute("aria-haspopup", "menu");
                 item.setAttribute("aria-expanded", "false");
                 item.insertAdjacentHTML("beforeend", menuIcon("caret-right"));
+            } else if (move) {
+                item.setAttribute("aria-disabled", "true");
+                item.title = "没有其他书签组";
             }
         };
+        const ordinaryDocument = !background && doc.id && doc.id !== doc.notebookId && !doc.unavailable;
+        if (doc.bookmarkReference || (ordinaryDocument && !doc.bookmarkGroup && !doc.bookmarkBlock)) {
+            this.contextMenu.append(this.cardColorPicker(doc));
+        }
+        if (doc.bookmarkReference) {
+            appendBookmarkTarget();
+            appendItem("bookmark-remove", "移除书签");
+        }
         if (doc.bookmarkGroup) {
             appendItem("bookmark-create", "新建子书签组");
             appendItem("bookmark-rename", "重命名");
             if (this.actions.pickBookmarkIcon) appendItem("bookmark-icon", "设置图标…");
             appendItem("bookmark-move", "移动分组…");
-            if (this.actions.currentDocumentId?.()) appendItem("bookmark-add-current", "添加当前文档");
+            appendItem("bookmark-add-document", "添加文档…");
+            appendItem("bookmark-add-current", "添加当前文档块");
+            appendItem("bookmark-add-clipboard", "从剪贴板中插入块");
             appendItem("bookmark-delete", "删除书签组", "ct-context-menu-item--danger");
-        } else if (doc.bookmarkBlock) {
-            appendItem("bookmark-remove", "移除书签");
-            appendBookmarkTarget();
-        } else {
-            if (doc.bookmarkReference) appendItem("bookmark-remove", "移除书签");
+        } else if (!doc.bookmarkBlock) {
             const pinned = this.pinnedDocIds.has(doc.id);
             const notebook = this.store.notebooks.find(item => item.id === doc.notebookId);
-            const ordinaryDocument = doc.id && doc.id !== doc.notebookId && !doc.unavailable;
-            if (!doc.unavailable && !window.siyuan?.config?.readonly) {
+            if (!doc.unavailable && !readOnly) {
                 appendItem("create-child", doc.path === "/" ? "新建文档" : "新建子文档");
                 if (doc.path === "/") appendItem("create-folder", "新建文件夹文档");
             }
-            if (doc.folder) appendItem("open-folder-doc", "打开正文");
-            if (doc.id && !doc.unavailable) appendBookmarkTarget();
-            if (ordinaryDocument && this.actions.pin && this.store.pinnedDocsSupported && !notebook?.encrypted && !window.siyuan?.config?.readonly) {
+            if (!background && doc.folder) appendItem("open-folder-doc", "打开正文");
+            if (!background && doc.id && !doc.unavailable && !doc.bookmarkReference) appendBookmarkTarget();
+            if (ordinaryDocument && this.actions.pin && this.store.pinnedDocsSupported && !notebook?.encrypted && !readOnly) {
                 appendItem(pinned ? "unpin" : "pin", pinned ? "取消置顶" : "置顶");
             }
-            if (ordinaryDocument && !window.siyuan?.config?.readonly) {
+            if (ordinaryDocument && !readOnly) {
                 if (this.actions.rename) appendItem("rename", "重命名");
                 if (this.actions.delete) appendItem("delete", "删除文档", "ct-context-menu-item--danger");
             }
-            if (!doc.unavailable && this.actions.nativeMenu) {
+            if (!background && !doc.unavailable && this.actions.nativeMenu) {
                 const separator = element("div", "ct-context-menu-separator");
                 separator.setAttribute("role", "separator");
                 if (this.contextMenu.childElementCount) this.contextMenu.append(separator);
@@ -779,7 +844,7 @@ export class CardTreeView {
                 }
             }
         }
-        const firstItem = this.contextMenu.firstElementChild;
+        const firstItem = this.contextMenu.querySelector("button");
         if (!firstItem) {
             this.contextMenuDoc = null;
             this.contextMenuTrigger = null;
@@ -804,45 +869,93 @@ export class CardTreeView {
         firstItem.focus({preventScroll: true});
     }
 
-    showBookmarkSubmenu(trigger, doc) {
+    cardColorPicker(doc) {
+        const palette = element("div", "ct-card-color-picker");
+        palette.setAttribute("role", "group");
+        palette.setAttribute("aria-label", "设置卡片颜色");
+        palette.append(element("div", "ct-card-color-picker-title", "设置卡片颜色"));
+        const row = element("div", "ct-card-color-picker-row");
+        const current = doc.bookmarkReference
+            ? this.store.bookmarkColor(doc.bookmarkReference, doc.id)
+            : this.store.documentColor(doc.id);
+        for (const [color, label] of [...Object.entries(BOOKMARK_COLORS), ["", "恢复默认"]]) {
+            const swatch = button(label, "ct-card-color-swatch");
+            swatch.dataset.menuAction = "card-color";
+            swatch.dataset.color = color;
+            swatch.setAttribute("role", "menuitemradio");
+            swatch.setAttribute("aria-checked", String(current === color));
+            if (color) swatch.dataset.cardColor = color;
+            swatch.replaceChildren(...(color ? [] : [icon("iconRefresh")]));
+            row.append(swatch);
+        }
+        palette.append(row);
+        return palette;
+    }
+
+    showBookmarkSubmenu(trigger, focus = false) {
+        const doc = this.contextMenuDoc;
+        if (!doc || trigger.getAttribute("aria-disabled") === "true") return;
+        clearTimeout(this.submenuCloseTimer);
         const menu = this.bookmarkSubmenu;
-        const back = contextItem("bookmark-back", "返回文档菜单", "caret-left");
-        const options = this.store.bookmarkTargets(doc.id).map(group => {
+        if (this.submenuTrigger === trigger) {
+            if (focus) (menu.querySelector('button:not([aria-disabled="true"])') || menu.firstElementChild)?.focus();
+            return;
+        }
+        this.hideBookmarkSubmenu();
+        this.submenuTrigger = trigger;
+        menu.setAttribute("aria-label", trigger.textContent.trim());
+        const options = this.store.bookmarkTargets(doc.id).filter(group => group.id !== doc.bookmarkReference).map(group => {
             const item = contextItem("bookmark-select", group.title, "folder");
             if (group.icon) item.firstElementChild.replaceWith(documentIcon(group, "iconFolder"));
             item.dataset.groupId = group.id;
             item.title = group.title;
-            if (group.added) item.setAttribute("aria-disabled", "true");
+            if (group.added && !doc.bookmarkReference) item.setAttribute("aria-disabled", "true");
             return item;
         });
-        menu.replaceChildren(back, ...options);
+        menu.replaceChildren(...options);
         menu.hidden = false;
+        // Top-layer rendering escapes the dock's overflow without breaking its event bubbling.
+        menu.showPopover?.();
         menu.scrollTop = 0;
         trigger.setAttribute("aria-expanded", "true");
 
-        const bounds = this.root.getBoundingClientRect();
+        const {clientWidth, clientHeight} = document.documentElement;
+        const viewportWidth = clientWidth || window.innerWidth;
+        const viewportHeight = clientHeight || window.innerHeight;
         const parent = this.contextMenu.getBoundingClientRect();
         const anchor = trigger.getBoundingClientRect();
-        const width = menu.offsetWidth;
         const gap = 4;
-        const fitsRight = parent.right + gap + width <= bounds.right - gap;
-        const fitsLeft = parent.left - gap - width >= bounds.left + gap;
-        const inline = this.narrowView || (!fitsRight && !fitsLeft);
-        const x = inline ? parent.left : fitsRight ? parent.right + gap : parent.left - gap - width;
-        const y = inline ? parent.top : anchor.top;
-        menu.style.left = `${Math.max(gap, Math.min(x - bounds.left, bounds.width - width - gap))}px`;
-        menu.style.top = `${Math.max(gap, Math.min(y - bounds.top, bounds.height - menu.offsetHeight - gap))}px`;
-        if (inline) this.contextMenu.hidden = true;
-        (options.find(item => !item.hasAttribute("aria-disabled")) || back).focus();
+        const right = viewportWidth - parent.right - 2 * gap;
+        const left = parent.left - 2 * gap;
+        menu.style.maxWidth = "";
+        const openRight = menu.offsetWidth <= right || (menu.offsetWidth > left && right >= left);
+        const room = openRight ? right : left;
+        if (room >= 132) menu.style.maxWidth = room + "px";
+        const width = menu.offsetWidth || 132;
+        const x = openRight ? parent.right + gap : parent.left - gap - width;
+        const y = anchor.top - 5;
+        menu.style.left = `${Math.max(gap, Math.min(x, viewportWidth - width - gap))}px`;
+        menu.style.top = `${Math.max(gap, Math.min(y, viewportHeight - menu.offsetHeight - gap))}px`;
+        if (focus) (options.find(item => !item.hasAttribute("aria-disabled")) || options[0])?.focus();
+    }
+
+    scheduleBookmarkSubmenuClose() {
+        clearTimeout(this.submenuCloseTimer);
+        if (!this.submenuTrigger) return;
+        this.submenuCloseTimer = setTimeout(() => {
+            if (!this.bookmarkSubmenu.contains(document.activeElement)) this.hideBookmarkSubmenu();
+        }, 220);
     }
 
     hideBookmarkSubmenu(restoreFocus = false) {
-        if (this.bookmarkSubmenu.hidden) return;
+        clearTimeout(this.submenuCloseTimer);
+        const trigger = this.submenuTrigger;
+        if (!trigger) return;
+        this.submenuTrigger = null;
+        this.bookmarkSubmenu.hidePopover?.();
         this.bookmarkSubmenu.hidden = true;
-        this.contextMenu.hidden = false;
-        const item = this.contextMenu.querySelector('[data-menu-action="bookmark-add"]');
-        item?.setAttribute("aria-expanded", "false");
-        if (restoreFocus) item?.focus({preventScroll: true});
+        trigger.setAttribute("aria-expanded", "false");
+        if (restoreFocus) trigger.focus({preventScroll: true});
     }
 
     hideContextMenu(restoreFocus = false) {
@@ -876,11 +989,14 @@ export class CardTreeView {
         }
     }
 
-    openCreateDialog(heading = "新建子文档", value = "", choices) {
+    openCreateDialog(heading = "新建子文档", value = "", choices, options = {}) {
         if (!this.createDialog.hidden) return Promise.resolve(null);
         this.createDialog.querySelector("h3").textContent = heading;
-        this.createDialog.querySelector(".ct-create-confirm").textContent = choices || value ? "确定" : "创建";
-        this.createInput.placeholder = heading.includes("书签组") ? "输入书签组名称" : "输入文档标题";
+        const confirm = this.createDialog.querySelector(".ct-create-confirm");
+        confirm.textContent = options.confirm || (choices || value ? "确定" : "创建");
+        confirm.hidden = Boolean(options.search);
+        this.createInput.placeholder = options.placeholder || (heading.includes("书签组") ? "输入书签组名称" : "输入文档标题");
+        this.createInput.maxLength = options.maxLength || 128;
         this.createDialog.hidden = false;
         this.createInput.hidden = Boolean(choices);
         this.createChoice.hidden = !choices;
@@ -898,6 +1014,10 @@ export class CardTreeView {
     closeCreateDialog(value) {
         if (this.createDialog.hidden) return;
         this.createDialog.hidden = true;
+        this.bookmarkSearch?.abort();
+        this.bookmarkSearch = null;
+        this.bookmarkSearchResults.hidden = true;
+        this.bookmarkSearchResults.replaceChildren();
         const resolve = this.createResolve;
         this.createResolve = null;
         resolve?.(value === null ? null : String(value || "").trim());
@@ -961,6 +1081,99 @@ export class CardTreeView {
         await this.selectBookmarkGroup(group.id);
     }
 
+    async searchBookmarkDocument(groupId) {
+        if (!this.createDialog.hidden) return;
+        const result = this.openCreateDialog("添加文档", "", null, {search: true, placeholder: "搜索文档名称"});
+        const lifecycle = this.bookmarkSearch = new AbortController();
+        const list = this.bookmarkSearchResults;
+        list.hidden = false;
+        list.textContent = "输入文档名称开始搜索";
+        let timer, request;
+        lifecycle.signal.addEventListener("abort", () => {
+            clearTimeout(timer);
+            request?.abort();
+        });
+        this.createInput.addEventListener("input", () => {
+            clearTimeout(timer);
+            request?.abort();
+            const query = this.createInput.value.trim();
+            list.textContent = query ? "正在搜索…" : "输入文档名称开始搜索";
+            if (!query) return;
+            const {signal} = request = new AbortController();
+            timer = setTimeout(async () => {
+                try {
+                    const docs = await this.store.api.searchDocuments(query, signal);
+                    if (signal.aborted) return;
+                    const existing = this.store.bookmarkGroup(groupId)?.docs || [];
+                    const matches = docs.filter(doc => !existing.includes(doc.id)).slice(0, 30);
+                    if (!matches.length) {
+                        list.textContent = docs.length ? "匹配文档已在此书签组" : "未找到匹配文档";
+                        return;
+                    }
+                    list.replaceChildren(...matches.map(doc => {
+                        const item = element("button", "ct-bookmark-search-result");
+                        item.type = "button";
+                        item.append(element("span", "", doc.title), element("small", "", doc.path || ""));
+                        item.addEventListener("click", () => this.closeCreateDialog(doc.id));
+                        return item;
+                    }));
+                } catch (error) {
+                    if (!signal.aborted) list.textContent = "搜索失败，请重试：" + error.message;
+                }
+            }, 180);
+        }, {signal: lifecycle.signal});
+        const id = await result;
+        if (id && !this.destroyed) this.addToBookmarkGroup(groupId, [id]);
+    }
+
+    async addClipboardBookmark(groupId) {
+        let text;
+        try { text = await window.navigator.clipboard?.readText(); }
+        catch { throw new Error("无法读取剪贴板，请检查剪贴板权限后重试"); }
+        if (this.destroyed) return;
+        if (text === undefined) throw new Error("当前环境不支持读取剪贴板");
+        const blockId = clipboardBookmarkId(text);
+        if (!blockId) throw new Error("请先复制思源的块 ID、块引用或块链接");
+        const info = await this.store.api.blockInfo(blockId).catch(() => null);
+        if (this.destroyed) return;
+        if (!info?.rootID) throw new Error("找不到这个文档或块，或所在笔记本不可读取");
+        this.addToBookmarkGroup(groupId, [blockId]);
+    }
+
+    addToBookmarkGroup(groupId, ids) {
+        if (!this.store.bookmarkGroup(groupId)) return;
+        const added = this.store.addBookmarks(groupId, ids);
+        this.actions.notice?.(added ? `已添加 ${added} 项书签` : "所选书签已在此组");
+    }
+
+    setBookmarkDropTarget(target) {
+        if (target === this.bookmarkDropTarget) return;
+        this.bookmarkDropTarget?.removeAttribute("data-bookmark-drop");
+        this.bookmarkDropTarget = target;
+        target?.setAttribute("data-bookmark-drop", "");
+    }
+
+    handleBookmarkDrop(event) {
+        const destination = event.target.closest("[data-bookmark-drop-group]");
+        const groupId = destination?.dataset.bookmarkDropGroup ??
+            (event.currentTarget === this.scroller ? this.bookmarkGroupId : null);
+        if (!groupId || !canDropBookmark(event.dataTransfer)) {
+            this.setBookmarkDropTarget(null);
+            return;
+        }
+        event.preventDefault();
+        event.stopPropagation();
+        if (event.type === "dragover") {
+            event.dataTransfer.dropEffect = "copy";
+            this.setBookmarkDropTarget(destination || event.target.closest(".ct-card") || this.scroller);
+            return;
+        }
+        this.setBookmarkDropTarget(null);
+        const ids = draggedBookmarks(event.dataTransfer, window.siyuan?.config?.system?.workspaceDir);
+        if (ids.length) this.addToBookmarkGroup(groupId, ids);
+        else this.actions.notice?.("没有可添加的思源文档或块");
+    }
+
     async handleBookmarkAction(action, doc) {
         const id = doc.id;
         const group = this.store.bookmarkGroup(id);
@@ -985,7 +1198,13 @@ export class CardTreeView {
                 const target = await this.openCreateDialog("移动书签组", group.parentId ?? "", choices);
                 if (target !== null) this.store.moveBookmarkGroup(id, target || null);
             }
-            if (action === "bookmark-add-current") this.store.setBookmark(id, this.actions.currentDocumentId?.(), true);
+            if (action === "bookmark-add-document") return this.searchBookmarkDocument(id);
+            if (action === "bookmark-add-clipboard") return this.addClipboardBookmark(id);
+            if (action === "bookmark-add-current") {
+                const current = this.actions.currentDocumentId?.();
+                if (current) this.addToBookmarkGroup(id, [current]);
+                else this.actions.notice?.("当前没有打开的文档");
+            }
             if (action === "bookmark-delete") this.actions.confirmBookmarkGroupRemoval?.(() => {
                 const current = this.store.bookmarkGroup(this.bookmarkGroupId);
                 if (current && this.store.bookmarkDescendants(id).has(current.id)) {
@@ -1082,6 +1301,7 @@ export class CardTreeView {
         const node = (group, depth) => {
             const li = element("li", "ct-tree-item");
             const row = element("div", "ct-tree-row");
+            row.dataset.bookmarkDropGroup = group.id;
             row.style.setProperty("--ct-depth", depth);
             const children = byParent.get(group.id) || [];
             const expanded = this.store.expandedBookmarkGroups.has(group.id);
@@ -1099,6 +1319,11 @@ export class CardTreeView {
             if (this.bookmarkGroupId === group.id) label.setAttribute("aria-current", "page");
             if (focused === group.id) nextFocus = label;
             label.replaceChildren(documentIcon(group, "iconFolder"), element("span", "ct-tree-text", group.name));
+            const count = group.docs.length + children.length;
+            if (count) {
+                label.append(element("span", "ct-tree-count", count));
+                label.setAttribute("aria-description", count + " 项");
+            }
             label.addEventListener("click", () => this.run(() => this.selectBookmarkGroup(group.id)));
             const menu = button("书签组菜单", "ct-button ct-tree-menu", "iconMore");
             menu.setAttribute("aria-haspopup", "menu");
@@ -1114,6 +1339,7 @@ export class CardTreeView {
             }
             return li;
         };
+        this.setBookmarkDropTarget(null);
         this.bookmarkTree.replaceChildren(...(byParent.get(null) || []).map(group => node(group, 0)));
         nextFocus?.focus({preventScroll: true});
     }
@@ -1166,17 +1392,25 @@ export class CardTreeView {
         }
     }
 
+    markDocumentColor(node, id) {
+        node.dataset.colorDocumentId = id;
+        const color = this.store.documentColor(id);
+        if (color) node.dataset.cardColor = color;
+    }
+
     renderRecentDocs() {
-        this.recent.hidden = this.store.recentDocs.length === 0;
+        const docs = this.store.recentDocs.slice(0, this.store.recentDocCount);
+        this.recent.hidden = docs.length === 0;
         const title = RECENT_DOC_LABELS[this.store.recentSort];
         this.recentTitle.textContent = title;
         this.recentList.setAttribute("aria-label", title);
         const activeId = this.recentList.contains(document.activeElement) && document.activeElement.dataset.recentId;
         let nextFocus;
-        this.recentList.replaceChildren(...this.store.recentDocs.map(doc => {
+        this.recentList.replaceChildren(...docs.map(doc => {
             const title = doc.title || "未命名文档";
             const row = button(title, "ct-tree-row ct-recent-row");
             row.dataset.recentId = doc.rootID;
+            this.markDocumentColor(row, doc.rootID);
             row.setAttribute("aria-haspopup", "menu");
             row.setAttribute("aria-expanded", "false");
             if (activeId === doc.rootID) nextFocus = row;
@@ -1204,6 +1438,7 @@ export class CardTreeView {
         row.setAttribute("aria-selected", String(Boolean(selected)));
         row.dataset.treeKey = pinnedRoot ? `pin:${pinnedRoot}:${key}` : key;
         row.tabIndex = doc.unavailable ? -1 : 0;
+        if (doc.id && path !== "/" && !doc.unavailable) this.markDocumentColor(row, doc.id);
         if (doc.unavailable) row.setAttribute("aria-disabled", "true");
         row.title = doc.title;
         row.style.setProperty("--ct-depth", depth - 1);
@@ -1385,6 +1620,7 @@ export class CardTreeView {
         this.observer?.disconnect();
         this.masonryObserver?.disconnect();
         this.cardNodes.clear();
+        this.setBookmarkDropTarget(null);
         this.grid.replaceChildren();
         this.updateCardPagination(0);
         this.timelineGroups = this.cardLayout === "timeline" ? new Map() : null;
@@ -1411,7 +1647,7 @@ export class CardTreeView {
             if (this.bookmarkGroupId) {
                 this.grid.append(this.query
                     ? this.empty("没有匹配的标题", "试试其他关键词。")
-                    : this.empty("书签组为空", "在文档或编辑器块菜单中添加书签，也可以创建子组。"));
+                    : this.empty("书签组为空", "将文档或块拖到这里添加书签，也可以通过右键菜单添加。"));
                 return;
             }
             const headline = this.query ? "没有匹配的标题" : !this.store.notebooks.length ? "没有已打开的笔记本" : "还没有子笔记";
@@ -1515,6 +1751,11 @@ export class CardTreeView {
         const article = element("article", "ct-card");
         article.dataset.docId = doc.id;
         article.dataset.previewKey = key;
+        if (doc.bookmarkGroup) article.dataset.bookmarkDropGroup = doc.id;
+        if (doc.bookmarkReference) {
+            const color = this.store.bookmarkColor(doc.bookmarkReference, doc.id);
+            if (color) article.dataset.cardColor = color;
+        } else if (!doc.bookmarkGroup && !doc.unavailable) this.markDocumentColor(article, doc.id);
         // Keep the action label available to assistive technology and tooltips,
         // while leaving the card header to display the document title only once.
         const main = button("", "ct-card-main");
@@ -1555,7 +1796,8 @@ export class CardTreeView {
             );
             date.title = "更新于 " + value.toLocaleString("zh-CN");
         }
-        footer.append(doc.bookmarkBlock ? element("span", "ct-card-date", "块书签") : date);
+        const bookmarkType = doc.bookmarkGroup ? "书签组" : doc.bookmarkBlock ? "块书签" : "";
+        footer.append(bookmarkType ? element("span", "ct-card-date", bookmarkType) : date);
         const menu = button(`更多操作：${doc.title}`, "ct-button ct-card-menu");
         menu.textContent = "";
         menu.disabled = !doc.id;

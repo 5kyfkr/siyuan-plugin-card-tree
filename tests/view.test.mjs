@@ -163,7 +163,8 @@ test("recent documents open the shared context menu with their current notebook 
     rightClick();
     await new Promise(setImmediate);
     assert.equal(menu.hidden, false);
-    assert.deepEqual([...menu.querySelectorAll("[data-menu-action]")].map(item => item.dataset.menuAction), [
+    assert.ok(menu.firstElementChild.matches(".ct-card-color-picker"));
+    assert.deepEqual([...menu.querySelectorAll("[role=menuitem]")].map(item => item.dataset.menuAction), [
         "create-child", "bookmark-add", "unpin", "rename", "delete", "native-menu",
     ]);
     menu.querySelector('[data-menu-action="delete"]').click();
@@ -207,6 +208,9 @@ test("sidebar sections save their collapse states independently", async t => {
     const pinned = root.querySelector(".ct-pinned .ct-tree-section-toggle");
     const recent = root.querySelector(".ct-recent .ct-tree-section-toggle");
     const notebooks = root.querySelector(".ct-notebooks .ct-tree-section-toggle");
+    const sidebar = root.querySelector(".ct-sidebar-scroll");
+    assert.deepEqual([...root.querySelectorAll(".ct-tree-scroll")], [sidebar]);
+    assert.equal(sidebar.querySelectorAll(":scope > section").length, 4);
     const assertOpen = (toggle, open) => {
         assert.equal(toggle.getAttribute("aria-expanded"), String(open));
         assert.equal(toggle.closest("section").querySelector(".ct-tree-section-content").hidden, !open);
@@ -385,6 +389,35 @@ test("card menus open by button and desktop right-click and create under the sel
     assert.deepEqual(requests, [{notebook: "box", path: "/????/???", parentID: "leaf"}]);
     assert.equal(store.selection.id, "leaf");
     assert.deepEqual(opened, ["new-child"]);
+});
+
+test("the document tree and ordinary card share their saved card color", async t => {
+    const target = doc("target", "/target.sy", "目标文档");
+    const {store, root} = mount(t, {"/": [target]}, "tab", {documentColors: {target: "orange"}});
+    await store.start();
+
+    const row = root.querySelector('[data-tree-key="box:/target.sy"]');
+    const card = root.querySelector('[data-doc-id="target"]');
+    const menu = root.querySelector(".ct-context-menu");
+    const color = key => menu.querySelector('[data-color="' + key + '"]');
+    assert.equal(row.dataset.cardColor, "orange");
+    assert.equal(card.dataset.cardColor, "orange");
+    row.dispatchEvent(new window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}));
+    assert.equal(color("orange").getAttribute("aria-checked"), "true");
+    assert.ok(menu.firstElementChild.contains(color("orange")));
+    color("green").click();
+    assert.equal(menu.hidden, true);
+    assert.equal(row.dataset.cardColor, "green");
+    assert.equal(card.dataset.cardColor, "green");
+    assert.deepEqual(store.settings().documentColors, {target: "green"});
+
+    card.querySelector(".ct-card-menu").click();
+    assert.equal(color("green").getAttribute("aria-checked"), "true");
+    assert.ok(menu.firstElementChild.contains(color("green")));
+    color("").click();
+    assert.equal(row.dataset.cardColor, undefined);
+    assert.equal(card.dataset.cardColor, undefined);
+    assert.deepEqual(store.settings().documentColors, {});
 });
 
 test("card menus expose rename, confirmed delete action and the native document menu", async t => {
@@ -949,10 +982,12 @@ test("card menus add directly to existing bookmark groups or create the first gr
 
     openCardMenu();
     assert.equal(add().getAttribute("aria-haspopup"), "menu");
-    add().click();
+    const focus = document.activeElement;
+    add().dispatchEvent(new window.MouseEvent("pointerover", {bubbles: true}));
     assert.equal(dialog.hidden, true);
-    assert.equal(menu.hidden, true);
+    assert.equal(menu.hidden, false);
     assert.equal(submenu.hidden, false);
+    assert.equal(document.activeElement, focus);
     assert.equal(groupItem(group.id).getAttribute("aria-disabled"), "true");
     groupItem(group.id).click();
     assert.equal(submenu.hidden, false);
@@ -969,6 +1004,66 @@ test("card menus add directly to existing bookmark groups or create the first gr
     assert.equal(submenu.hidden, true);
     assert.equal(menu.hidden, true);
     assert.equal(dialog.hidden, true);
+});
+
+test("bookmark submenus align with their trigger beside either edge of a narrow dock", async t => {
+    const entry = doc("p", "/p.sy", "文档");
+    const group = {id: "group", name: "资料", parentId: null, docs: []};
+    const {store, root, view} = mount(t, {"/": [entry]}, "dock", {bookmarkGroups: [group]});
+    await store.start();
+    view.updateLayout(240);
+    root.getBoundingClientRect = () => ({left: 0, right: 240, top: 0, bottom: 600, width: 240, height: 600});
+    root.querySelector(".ct-card-menu").click();
+    const menu = view.contextMenu;
+    const sub = view.bookmarkSubmenu;
+    const trigger = menu.querySelector('[data-menu-action="bookmark-add"]');
+    trigger.getBoundingClientRect = () => ({top: 125});
+    Object.defineProperties(sub, {offsetWidth: {value: 180}, offsetHeight: {value: 42}});
+    menu.getBoundingClientRect = () => ({left: 40, right: 236});
+    trigger.click();
+    assert.equal(sub.style.left, "240px");
+    assert.equal(sub.style.top, "120px");
+    view.hideBookmarkSubmenu();
+    menu.getBoundingClientRect = () => ({left: window.innerWidth - 205, right: window.innerWidth - 9});
+    trigger.click();
+    assert.equal(sub.style.left, (window.innerWidth - 389) + "px");
+    assert.equal(sub.style.top, "120px");
+    root.dispatchEvent(new window.MouseEvent("click", {bubbles: true}));
+    assert.equal(sub.hidden, true);
+});
+
+test("empty card space shows the current notebook, child document or bookmark group actions", async t => {
+    const parent = doc("p", "/p.sy", "父文档", 1);
+    const group = {id: "group", name: "资料", parentId: null, docs: []};
+    const notices = [];
+    let current;
+    const {store, root, view} = mount(t, {"/": [parent]}, "tab", {bookmarkGroups: [group]}, {
+        currentDocumentId: () => current, notice: message => notices.push(message), delete() {},
+    });
+    await store.start();
+    const context = target => target.dispatchEvent(new window.MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 25, clientY: 50}));
+    const menu = root.querySelector(".ct-context-menu");
+    const actions = () => [...menu.querySelectorAll("[data-menu-action]")].map(item => item.dataset.menuAction);
+    const empty = root.querySelector(".ct-card-scroll");
+    context(empty);
+    assert.deepEqual(actions(), ["create-child", "create-folder"]);
+    context(root.querySelector(".ct-card"));
+    assert.ok(actions().includes("delete"));
+    await store.select(store.documentSelection(parent));
+    context(empty);
+    assert.deepEqual(actions(), ["create-child"]);
+    assert.equal(menu.textContent, "新建子文档");
+    await view.selectBookmarkGroup(group.id);
+    context(empty);
+    const currentAction = () => menu.querySelector('[data-menu-action="bookmark-add-current"]');
+    assert.equal(currentAction().textContent, "添加当前文档块");
+    assert.equal(menu.querySelector('[data-menu-action="bookmark-add-clipboard"]').textContent, "从剪贴板中插入块");
+    currentAction().click();
+    assert.deepEqual(notices, ["当前没有打开的文档"]);
+    current = "p";
+    context(empty);
+    currentAction().click();
+    assert.deepEqual(store.bookmarkGroup(group.id).docs, ["p"]);
 });
 
 test("narrow dock opens ordinary cards in the editor and keeps child browsing in the dock", async t => {
@@ -1100,10 +1195,143 @@ test("a saved group mixes document and block cards without giving blocks documen
 
     card("block").querySelector(".ct-card-menu").click();
     const menu = root.querySelector(".ct-context-menu");
-    assert.deepEqual([...menu.children].map(item => item.dataset.menuAction), ["bookmark-remove", "bookmark-add"]);
+    const dialog = root.querySelector(".ct-create-dialog");
+    const color = key => menu.querySelector(`[data-color="${key}"]`);
+    assert.equal(color("").getAttribute("aria-checked"), "true");
+    color("blue").click();
+    assert.equal(dialog.hidden, true);
+    assert.equal(store.bookmarkColor("mixed", "block"), "blue");
+    await new Promise(setImmediate);
+    assert.equal(card("block").dataset.cardColor, "blue");
+    card("block").querySelector(".ct-card-menu").click();
+    assert.equal(color("blue").getAttribute("aria-checked"), "true");
+    color("").click();
+    assert.equal(store.bookmarkColor("mixed", "block"), "");
+    await new Promise(setImmediate);
+    card("block").querySelector(".ct-card-menu").click();
+    const move = menu.querySelector('[data-menu-action="bookmark-move-item"]');
+    assert.equal(menu.firstElementChild, move.previousElementSibling);
+    assert.equal(menu.firstElementChild.getAttribute("aria-label"), "设置卡片颜色");
+    assert.equal(move.getAttribute("aria-disabled"), "true");
     menu.querySelector('[data-menu-action="bookmark-remove"]').click();
     await new Promise(setImmediate);
     assert.equal(card("block"), null);
     assert.ok(card("document"));
     assert.deepEqual(store.bookmarkGroup("mixed").docs, ["document", "missing"]);
+});
+
+
+test("group menus search documents and insert a block directly from the clipboard", async t => {
+    const a = "20260101000000-abcdefg";
+    const b = "20260101000001-abcdefg";
+    const group = {id: "group", name: "资料", parentId: null, docs: []};
+    const errors = [];
+    const {store, root} = mount(t, {"/": []}, "dock", {bookmarkGroups: [group]}, {error: error => errors.push(error.message)});
+    store.api.searchDocuments = async query => {
+        assert.equal(query, "同名");
+        return [{id: a, title: "同名", path: "知识库 / 同名"}, {id: b, title: "同名", path: "知识库 / 子目录 / 同名"}];
+    };
+    store.api.blockInfo = async id => ({rootID: id});
+    await store.start();
+    const action = name => {
+        root.querySelector(".ct-bookmark-tree .ct-tree-menu").click();
+        root.querySelector('[data-menu-action="' + name + '"]').click();
+    };
+    action("bookmark-add-document");
+    const input = root.querySelector(".ct-create-dialog-input");
+    input.value = "同名";
+    input.dispatchEvent(new window.Event("input", {bubbles: true}));
+    const list = root.querySelector(".ct-bookmark-search-results");
+    await new Promise(resolve => {
+        const observer = new window.MutationObserver(() => {
+            if (!list.querySelector("button")) return;
+            observer.disconnect();
+            resolve();
+        });
+        t.after(() => observer.disconnect());
+        observer.observe(list, {childList: true});
+    });
+    assert.equal(list.querySelectorAll("small")[1].textContent, "知识库 / 子目录 / 同名");
+    list.querySelectorAll("button")[1].click();
+    await new Promise(setImmediate);
+    assert.deepEqual(store.bookmarkGroup(group.id).docs, [b]);
+
+    const dialog = root.querySelector(".ct-create-dialog");
+    let readText = async () => "普通文本";
+    Object.defineProperty(window.navigator, "clipboard", {value: {readText: () => readText()}});
+    action("bookmark-add-clipboard");
+    await new Promise(setImmediate);
+    assert.equal(errors.at(-1), "请先复制思源的块 ID、块引用或块链接");
+    assert.equal(dialog.hidden, true);
+    readText = async () => { throw new Error("Not allowed"); };
+    action("bookmark-add-clipboard");
+    await new Promise(setImmediate);
+    assert.match(errors.at(-1), /无法读取剪贴板/);
+    assert.equal(dialog.hidden, true);
+    readText = async () => "[收藏](siyuan://blocks/" + a + ")";
+    action("bookmark-add-clipboard");
+    await new Promise(setImmediate);
+    assert.equal(dialog.hidden, true);
+    assert.deepEqual(store.bookmarkGroup(group.id).docs, [b, a]);
+});
+
+test("desktop drops add bookmarks to the intended group and update the count next to its name", async t => {
+    const a = "20260101000000-abcdefg";
+    const b = "20260101000001-abcdefg";
+    const rootDoc = doc(a, "/" + a + ".sy", "来源文档");
+    const groups = [
+        {id: "target", name: "收藏", parentId: null, docs: []},
+        {id: "nested", name: "子组", parentId: "target", docs: []},
+        {id: "other", name: "其他", parentId: null, docs: []},
+    ];
+    const {store, root, view} = mount(t, {"/": [rootDoc]}, "dock", {bookmarkGroups: groups, expandedBookmarkGroups: ["target"]});
+    store.api.blockInfo = async () => ({box: "box", rootID: a, path: rootDoc.path, rootTitle: rootDoc.title});
+    await store.start();
+    const count = id => root.querySelector('[data-bookmark-group="' + id + '"] .ct-tree-count')?.textContent;
+    const row = () => root.querySelector('.ct-tree-row[data-bookmark-drop-group="target"]');
+    const card = id => root.querySelector('[data-doc-id="' + id + '"]');
+    const send = (target, type, dataTransfer) => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, "dataTransfer", {value: dataTransfer});
+        target.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    const docs = {types: ["application/siyuan-documents"], getData: () => JSON.stringify({ids: [a, a]})};
+    const blocks = {types: [["application/siyuan-gutternodeparagraph", "", b, "workspace"].join("\u200b")]};
+    assert.equal(count("target"), "1");
+    assert.equal(count("nested"), undefined);
+    assert.equal(send(card(a), "drop", blocks), false);
+
+    assert.equal(send(row().firstElementChild, "dragover", docs), true);
+    assert.equal(docs.dropEffect, "copy");
+    assert.equal(row().hasAttribute("data-bookmark-drop"), true);
+    assert.equal(send(row().firstElementChild, "drop", docs), true);
+    assert.equal(row().hasAttribute("data-bookmark-drop"), false);
+    assert.equal(count("target"), "2");
+
+    await view.selectBookmarkGroup("target");
+    assert.equal(send(card("nested").querySelector(".ct-card-title"), "dragover", blocks), true);
+    assert.equal(blocks.dropEffect, "copy");
+    assert.equal(card("nested").hasAttribute("data-bookmark-drop"), true);
+    assert.equal(send(card("nested"), "drop", blocks), true);
+    assert.equal(card("nested").hasAttribute("data-bookmark-drop"), false);
+    assert.equal(count("nested"), "1");
+    assert.deepEqual(store.bookmarkGroup("nested").docs, [b]);
+    assert.deepEqual(store.bookmarkGroup("target").docs, [a]);
+
+    await new Promise(setImmediate);
+    assert.equal(send(card(a), "drop", blocks), true);
+    assert.equal(count("target"), "3");
+    assert.deepEqual(store.bookmarkGroup("target").docs, [a, b]);
+    assert.deepEqual(store.bookmarkGroup("other").docs, []);
+    await new Promise(setImmediate);
+    assert.equal(card(b).querySelector(".ct-card-date").textContent, "块书签");
+
+    await view.selectBookmarkGroup("other");
+    const empty = root.querySelector(".ct-card-scroll");
+    assert.equal(send(empty, "drop", {types: ["text/plain"]}), false);
+    assert.equal(send(empty, "drop", blocks), true);
+    assert.equal(count("other"), "1");
+    store.setBookmark("other", b, false);
+    assert.equal(count("other"), undefined);
 });
