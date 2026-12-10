@@ -69,3 +69,18 @@ test("block bookmarks preview and locate the exact block using read-only endpoin
         ["/api/block/checkBlockFold", {id: "block"}],
     ]);
 });
+
+
+test("bookmark document metadata requests direct-child counts and decodes local update times", async () => {
+    const api = new KernelAPI(async (endpoint, options) => {
+        assert.equal(endpoint, "/api/block/getDocsInfo");
+        assert.deepEqual(JSON.parse(options.body), {ids: ["note", "unknown"], refCount: false, av: false});
+        return {ok: true, json: async () => ({code: 0, data: [
+            {id: "note", subFileCount: 3, ial: {updated: "20261210175634"}},
+            {id: "unknown", subFileCount: 0, ial: {}},
+        ]})};
+    });
+    const docs = await api.docsInfo(["note", "unknown"]);
+    assert.deepEqual(docs.get("note"), {subFileCount: 3, mtime: new Date(2026, 11, 10, 17, 56, 34).getTime() / 1000});
+    assert.deepEqual(docs.get("unknown"), {subFileCount: 0, mtime: undefined});
+});

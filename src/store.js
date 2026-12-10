@@ -1,3 +1,4 @@
+import {CARD_GROUP_LABELS} from "./card-grouping.js";
 import {documentKey, documentUpdateTime, extractPreview, parentPath} from "./content.js";
 
 export const DEFAULT_CARD_HEIGHT = 300;
@@ -14,8 +15,9 @@ export const MAX_RECENT_DOC_COUNT = 256;
 const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
 const DEFAULT_DESKTOP_FONT_SIZE = 13;
 const DEFAULT_MOBILE_FONT_SIZE = 12;
-const WIDE_CARD_LAYOUTS = ["grid", "timeline"];
-const NARROW_CARD_LAYOUTS = ["list", "masonry", "timeline"];
+const WIDE_CARD_LAYOUTS = ["grid"];
+const NARROW_CARD_LAYOUTS = ["list", "masonry"];
+const MAX_COLLAPSED_CARD_GROUPS = 300;
 
 function normalizeBorderColor(value) {
     return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_CARD_BORDER_COLOR;
@@ -100,10 +102,19 @@ export class CardTreeStore {
         // Older settings applied the timeline to every width.
         const legacyTimeline = settings.timeline === true;
         const legacyNarrowLayout = settings.mobileLayout === "masonry" ? "masonry" : "list";
-        this.wideCardLayout = WIDE_CARD_LAYOUTS.includes(settings.wideCardLayout)
-            ? settings.wideCardLayout : legacyTimeline ? "timeline" : "grid";
+        this.wideCardLayout = "grid";
         this.narrowCardLayout = NARROW_CARD_LAYOUTS.includes(settings.narrowCardLayout)
-            ? settings.narrowCardLayout : legacyTimeline ? "timeline" : legacyNarrowLayout;
+            ? settings.narrowCardLayout : legacyNarrowLayout;
+        for (const width of ["wide", "narrow"]) {
+            const layout = settings[width + "CardLayout"];
+            const grouping = settings[width + "CardGrouping"];
+            const layouts = width === "wide" ? WIDE_CARD_LAYOUTS : NARROW_CARD_LAYOUTS;
+            const wasTimeline = layout === "timeline" || (!layouts.includes(layout) && legacyTimeline);
+            this[width + "CardGrouping"] = Object.hasOwn(CARD_GROUP_LABELS, grouping)
+                ? grouping : wasTimeline ? "day" : "none";
+        }
+        this.collapsedCardGroups = new Set(Array.isArray(settings.collapsedCardGroups)
+            ? settings.collapsedCardGroups.filter(key => typeof key === "string").slice(-MAX_COLLAPSED_CARD_GROUPS) : []);
         this.hoverPreviewEnabled = settings.hoverPreviewEnabled !== false;
         this.loading = false;
         this.error = "";
@@ -147,6 +158,9 @@ export class CardTreeStore {
             mobileFontSize: this.mobileFontSize,
             wideCardLayout: this.wideCardLayout,
             narrowCardLayout: this.narrowCardLayout,
+            wideCardGrouping: this.wideCardGrouping,
+            narrowCardGrouping: this.narrowCardGrouping,
+            collapsedCardGroups: [...this.collapsedCardGroups],
             hoverPreviewEnabled: this.hoverPreviewEnabled,
         };
     }
@@ -212,9 +226,11 @@ export class CardTreeStore {
         try {
             const docs = await request;
             if (this.disposed || signal.aborted || this.pinnedDocsRequest !== request) return;
+            const previousPins = new Set(this.pinnedDocs.map(doc => doc.id));
+            const pinsChanged = previousPins.size !== docs.length || docs.some(doc => !previousPins.has(doc.id));
             this.pinnedDocs = docs;
             this.pinnedDocsSupported = true;
-            this.emit({tree: true});
+            this.emit({tree: true, pinsChanged});
         } catch {
             // Older SiYuan versions do not have the pinned documents endpoint.
         }
@@ -338,10 +354,10 @@ export class CardTreeStore {
         return ids;
     }
 
-    changeBookmarkGroups(groups) {
+    changeBookmarkGroups(groups, change = {bookmarks: true}) {
         this.bookmarkGroups = groups;
         this.save(true);
-        this.emit({bookmarks: true});
+        this.emit(change);
     }
 
     applySyncedBookmarkGroups(groups) {
@@ -450,7 +466,8 @@ export class CardTreeStore {
         const colors = {...group.colors};
         if (color) colors[blockId] = color;
         else delete colors[blockId];
-        this.updateBookmarkGroup(groupId, {colors});
+        this.changeBookmarkGroups(this.bookmarkGroups.map(entry => entry === group ? {...entry, colors} : entry),
+            {bookmarkColor: groupId});
     }
 
     moveBookmark(fromId, toId, blockId) {
@@ -482,6 +499,29 @@ export class CardTreeStore {
                 return {id, title: "书签暂不可用", unavailable: true};
             }));
             items.push(...batch.map(doc => ({...doc, bookmarkReference: group.id})));
+        }
+        const metadataNeeded = items.filter(doc => {
+            if (doc.unavailable || doc.bookmarkBlock) return false;
+            const cached = this.documents.get(documentKey(doc.notebookId, doc.path));
+            if (cached?.id === doc.id && cached.subFileCount !== undefined) {
+                doc.subFileCount = cached.subFileCount;
+                doc.mtime = cached.mtime;
+                return false;
+            }
+            return true;
+        });
+        if (this.api.docsInfo) {
+            for (let offset = 0; offset < metadataNeeded.length && !signal.aborted; offset += 40) {
+                const batch = metadataNeeded.slice(offset, offset + 40);
+                try {
+                    const metadata = await this.api.docsInfo(batch.map(doc => doc.id), signal);
+                    for (const doc of batch) Object.assign(doc, metadata.get(doc.id));
+                } catch (error) {
+                    if (signal.aborted) throw error;
+                    // A metadata failure should still leave the bookmarks openable.
+                    break;
+                }
+            }
         }
         return items;
     }
@@ -706,6 +746,25 @@ export class CardTreeStore {
         this[key] = layout;
         this.save();
         this.emit({cardLayout: true});
+    }
+
+    setCardGrouping(mode, narrow = false) {
+        const key = narrow ? "narrowCardGrouping" : "wideCardGrouping";
+        if (!Object.hasOwn(CARD_GROUP_LABELS, mode) || this[key] === mode) return;
+        this[key] = mode;
+        this.save();
+        this.emit({cardLayout: true});
+    }
+
+    setCardGroupCollapsed(key, collapsed) {
+        if (collapsed) {
+            this.collapsedCardGroups.add(key);
+            if (this.collapsedCardGroups.size > MAX_COLLAPSED_CARD_GROUPS) {
+                this.collapsedCardGroups.delete(this.collapsedCardGroups.values().next().value);
+            }
+        } else this.collapsedCardGroups.delete(key);
+        this.save();
+        this.emit({cardGroup: key});
     }
 
     setHoverPreviewEnabled(enabled) {

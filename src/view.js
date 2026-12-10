@@ -1,4 +1,5 @@
 import {canDropBookmark, clipboardBookmarkId, draggedBookmarks} from "./bookmark-input.js";
+import {CARD_GROUP_LABELS, dateCardGroup, isDateGrouping} from "./card-grouping.js";
 import {documentKey, documentUpdateTime, parentPath} from "./content.js";
 import {menuIcon} from "./menu-icons.js";
 import {overlayScrollbar} from "./scrollbar.js";
@@ -7,7 +8,6 @@ import {BOOKMARK_COLORS, RECENT_DOC_LABELS} from "./store.js";
 const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 const CARD_PAGE_SIZE = 40;
 let nextSortMenuId = 0;
-const timelineWeekday = new Intl.DateTimeFormat("zh-CN", {weekday: "short"});
 const sortIcons = {tree: "tree-view", updated: "clock-counter-clockwise", title: "text-aa"};
 const contextIcons = {
     "create-child": "file-plus", "create-folder": "folder-plus", "open-folder-doc": "file-text",
@@ -152,8 +152,13 @@ export class CardTreeView {
                             <button type="button" data-layout="grid" class="ct-mobile-option">${menuIcon("squares-four")}卡片网格</button>
                             <button type="button" data-layout="list" class="ct-mobile-option" hidden>${menuIcon("rows")}单列卡片</button>
                             <button type="button" data-layout="masonry" class="ct-mobile-option" hidden>${menuIcon("columns")}双列瀑布</button>
-                            <button type="button" data-layout="timeline" class="ct-mobile-option">${menuIcon("clock")}时间轴</button>
                         </div>
+                        <label class="ct-grouping-options">
+                            <span class="ct-mobile-option-heading">分组</span>
+                            <select class="ct-mobile-option ct-grouping-select" aria-label="分组">
+                                ${Object.entries(CARD_GROUP_LABELS).map(([mode, label]) => `<option value="${mode}">${label}</option>`).join("")}
+                            </select>
+                        </label>
                         <div class="ct-density-options">
                             <div class="ct-mobile-option-heading">卡片密度</div>
                             <div class="ct-density-segment" role="group" aria-label="卡片密度">
@@ -454,12 +459,29 @@ export class CardTreeView {
                 this.syncDensityControls();
                 return;
             }
+            if (change.bookmarkColor) {
+                if (change.bookmarkColor === this.bookmarkGroupId) {
+                    if (this.cardGrouping === "color") this.renderCards();
+                    else for (const {doc, article} of this.cardNodes.values()) this.applyCardColor(article, doc);
+                }
+                return;
+            }
             if (change.documentColor) {
+                if (this.cardGrouping === "color" && !this.bookmarkGroupId) this.renderCards();
                 const color = this.store.documentColor(change.documentColor);
                 for (const node of this.root.querySelectorAll("[data-color-document-id]")) {
                     if (node.dataset.colorDocumentId !== change.documentColor) continue;
                     if (color) node.dataset.cardColor = color;
                     else delete node.dataset.cardColor;
+                }
+                return;
+            }
+            if (change.cardGroup) {
+                const group = this.cardGroups?.find(group => group.stateKey === change.cardGroup);
+                if (group) {
+                    const top = group.toggle.getBoundingClientRect().top;
+                    this.syncCardPage();
+                    this.scroller.scrollTop += group.toggle.getBoundingClientRect().top - top;
                 }
                 return;
             }
@@ -476,7 +498,11 @@ export class CardTreeView {
             else if (change.recent) this.renderRecentDocs();
             else if (change.tree || change.treeSections) {
                 if (change.treeSections) this.syncTreeSections();
-                if (change.tree) { this.renderTree(); this.renderStatus(); }
+                if (change.tree) {
+                    this.renderTree();
+                    if (change.pinsChanged && this.cardGrouping === "pinned") this.renderCards();
+                    else this.renderStatus();
+                }
             }
             else if (change.context) {
                 this.renderContext();
@@ -545,10 +571,14 @@ export class CardTreeView {
 
     get treeLayout() { return this.root.dataset.host + (this.narrowView ? "-narrow" : "-wide"); }
 
+    get cardGrouping() {
+        return this.narrowView ? this.store.narrowCardGrouping : this.store.wideCardGrouping;
+    }
+
     get cardLayout() {
-        const layout = this.narrowView ? this.store.narrowCardLayout : this.store.wideCardLayout;
-        if (layout === "timeline" && this.bookmarkGroupId) return this.narrowView ? "list" : "grid";
-        return layout;
+        if (this.narrowView) return this.store.narrowCardLayout;
+        if (isDateGrouping(this.cardGrouping)) return "timeline";
+        return this.store.wideCardLayout;
     }
 
     applyAppearance() {
@@ -586,7 +616,14 @@ export class CardTreeView {
                 this.run(() => this.createChild(this.store.selection, this.moreToggle, folder));
             });
         }
-        this.layoutChoices = toolbar.querySelectorAll(".ct-layout-options [data-layout]");
+        this.layoutOptions = toolbar.querySelector(".ct-layout-options");
+        this.layoutChoices = this.layoutOptions.querySelectorAll("[data-layout]");
+        this.groupingSelect = toolbar.querySelector(".ct-grouping-select");
+        this.groupingSelect.addEventListener("change", () => {
+            this.store.setCardGrouping(this.groupingSelect.value, this.narrowView);
+            if (this.narrowView && this.treeVisible) this.setTreeVisible(false);
+            this.setMoreOpen(false, true);
+        });
         if (this.actions.settings) {
             const settings = button("插件设置", "ct-mobile-option");
             settings.insertAdjacentHTML("afterbegin", menuIcon("gear"));
@@ -697,34 +734,39 @@ export class CardTreeView {
     }
 
     updateCardLayout() {
-        const wasTimeline = this.root.dataset.layout === "timeline";
+        const previousGrouping = this.root.dataset.grouping;
         this.applyCardLayout();
-        if (wasTimeline !== (this.cardLayout === "timeline")) this.renderCards();
+        if (previousGrouping !== this.cardGrouping) this.renderCards();
+        else this.layoutMasonryCards();
     }
 
     applyCardLayout() {
         const layout = this.cardLayout;
-        const timeline = layout === "timeline";
+        const dateGrouping = isDateGrouping(this.cardGrouping);
         this.root.toggleAttribute("data-compact-cards", this.compactLayout || layout === "list" || layout === "masonry");
+        this.root.dataset.grouping = this.groupingSelect.value = this.cardGrouping;
+        this.layoutOptions.hidden = layout === "timeline";
         if (layout === "grid") delete this.root.dataset.layout;
         else this.root.dataset.layout = layout;
         for (const choice of this.layoutChoices) {
             const mode = choice.dataset.layout;
-            choice.hidden = mode === "timeline" ? Boolean(this.bookmarkGroupId) : (mode === "grid" ? this.narrowView : !this.narrowView);
+            choice.hidden = mode === "grid" ? this.narrowView : !this.narrowView;
             choice.setAttribute("aria-pressed", String(mode === layout));
         }
-        this.sortTrigger.hidden = timeline;
-        this.timelineSort.hidden = !timeline;
-        if (timeline) this.setSortOpen(false);
+        this.sortTrigger.hidden = dateGrouping;
+        this.timelineSort.hidden = !dateGrouping;
+        if (dateGrouping) this.setSortOpen(false);
         if (layout !== "masonry") {
             this.masonryObserver?.disconnect();
             return;
         }
         this.masonryObserver ??= new ResizeObserver(entries => {
-            const {columnGap, gridAutoRows} = window.getComputedStyle(this.grid);
-            const gap = parseFloat(columnGap);
-            const rowHeight = parseFloat(gridAutoRows);
+            if (this.cardLayout !== "masonry") return;
+            const visible = entries.find(({target}) => target.isConnected);
+            if (!visible) return;
+            const [gap, rowHeight] = this.masonryTracks(visible.target.parentElement);
             for (const {target, borderBoxSize} of entries) {
+                if (!target.isConnected) continue;
                 const height = borderBoxSize?.[0]?.blockSize ?? target.getBoundingClientRect().height;
                 // Match the column gap with less than one track of rounding.
                 const span = Math.ceil((height + gap) / rowHeight);
@@ -736,14 +778,18 @@ export class CardTreeView {
 
     layoutMasonryCards() {
         if (this.root.dataset.layout !== "masonry" || !this.cardNodes.size) return;
-        const {columnGap, gridAutoRows} = window.getComputedStyle(this.grid);
-        const gap = parseFloat(columnGap) || 0;
-        const rowHeight = parseFloat(gridAutoRows) || 1;
+        const cards = [...this.cardNodes.values()];
+        const [gap, rowHeight] = this.masonryTracks(cards[0].article.parentElement);
         // Batch reads before writes so the first visible frame already has final row spans.
-        const heights = [...this.cardNodes.values()].map(({article}) => article.getBoundingClientRect().height);
-        [...this.cardNodes.values()].forEach(({article}, index) => {
+        const heights = cards.map(({article}) => article.getBoundingClientRect().height);
+        cards.forEach(({article}, index) => {
             article.style.setProperty("--ct-card-span", String(Math.ceil((heights[index] + gap) / rowHeight)));
         });
+    }
+
+    masonryTracks(container) {
+        const {columnGap, gridAutoRows} = window.getComputedStyle(container);
+        return [parseFloat(columnGap) || 0, parseFloat(gridAutoRows) || 1];
     }
 
     animateNavigation(pane, direction, distance) {
@@ -1080,9 +1126,11 @@ export class CardTreeView {
     }
 
     focusCard(doc) {
-        const index = this.visibleCards().findIndex(item => item.id === doc.id);
-        if (index < 0) return;
-        if (index >= this.limit) this.loadMoreCards(Math.ceil((index + 1) / CARD_PAGE_SIZE) * CARD_PAGE_SIZE);
+        const group = this.cardGroups?.find(group => group.docs.some(item => item.id === doc.id));
+        if (!group) return;
+        this.includeCardGroup(group, group.docs.findIndex(item => item.id === doc.id));
+        if (group.cards.hidden) this.store.setCardGroupCollapsed(group.stateKey, false);
+        else this.syncCardPage();
         const record = [...this.cardNodes.values()].find(item => item.doc.id === doc.id);
         if (!record) return;
         record.article.classList.add("ct-card--target");
@@ -1660,7 +1708,7 @@ export class CardTreeView {
     }
 
     visibleCards() {
-        const sort = this.cardLayout === "timeline" ? "updated" : this.store.sort;
+        const sort = isDateGrouping(this.cardGrouping) ? "updated" : this.store.sort;
         if (!this.bookmarkGroupId) return this.store.visibleCards(this.query, sort);
         const groups = this.store.bookmarkGroups.filter(group => group.parentId === this.bookmarkGroupId)
             .map(group => ({id: group.id, title: group.name, icon: group.icon, bookmarkGroup: true}));
@@ -1673,9 +1721,10 @@ export class CardTreeView {
         this.masonryObserver?.disconnect();
         this.cardNodes.clear();
         this.setBookmarkDropTarget(null);
+        this.grid.after(this.moreCards);
         this.grid.replaceChildren();
+        this.cardGroups = [];
         this.updateCardPagination(0);
-        this.timelineGroups = this.cardLayout === "timeline" ? new Map() : null;
         this.renderStatus();
         if (!this.bookmarkGroupId && this.store.loading && !this.store.selection) {
             for (let i = 0; i < 4; i++) {
@@ -1717,38 +1766,122 @@ export class CardTreeView {
                 });
             }, {root: this.scroller, rootMargin: "180px"});
         }
-        this.appendCards(docs.slice(0, this.limit));
-        this.updateCardPagination(docs.length);
+        this.cardGroups = this.groupCards(docs);
+        this.syncCardPage();
     }
 
-    appendCards(docs) {
-        const groups = this.timelineGroups;
+    groupCards(docs) {
+        const mode = this.cardGrouping;
+        if (mode === "none") return [{docs, cards: this.grid, shown: 0}];
+        const groups = new Map();
         const currentYear = new Date().getFullYear();
+        const selection = this.store.selection;
+        const scope = this.bookmarkGroupId ? ["bookmark", this.bookmarkGroupId]
+            : ["document", selection?.notebookId, selection?.id];
+        const dateGrouping = isDateGrouping(mode);
         for (const doc of docs) {
-            const node = this.card(doc);
-            const parent = groups ? this.timelineGroup(groups, documentUpdateTime(doc), currentYear) : this.grid;
-            parent.append(node);
-            if (this.root.dataset.layout === "masonry") this.masonryObserver.observe(node);
-            if (doc.folder || doc.bookmarkGroup || doc.unavailable) continue;
-            if (this.observer) this.observer.observe(node);
-            else this.store.hydrate(doc);
+            let group;
+            if (dateGrouping) group = dateCardGroup(documentUpdateTime(doc), mode, currentYear);
+            else if (mode === "pinned") group = this.pinnedDocIds.has(doc.id)
+                ? {key: "pinned", label: "已置顶"} : {key: "unpinned", label: "未置顶"};
+            else {
+                const color = this.cardColor(doc);
+                group = {key: color || "uncolored", label: BOOKMARK_COLORS[color] || "未着色", color};
+            }
+            if (!groups.has(group.key)) groups.set(group.key, {...group, docs: []});
+            groups.get(group.key).docs.push(doc);
         }
+        // Date keys also order days, weeks and months across separate bookmark sources.
+        const keys = dateGrouping ? [...groups.keys()].filter(key => key !== "undated").sort().reverse().concat("undated")
+            : mode === "pinned" ? ["pinned", "unpinned"] : [...Object.keys(BOOKMARK_COLORS), "uncolored"];
+        return keys.filter(key => groups.has(key)).map(key => {
+            const group = groups.get(key);
+            group.stateKey = JSON.stringify([...scope, mode, key]);
+            this.createCardGroup(group);
+            return group;
+        });
+    }
+
+    createCardGroup(group) {
+        const section = element("section", "ct-card-group");
+        const heading = element("h3", "ct-card-group-heading");
+        const toggle = button(group.label, "ct-card-group-toggle");
+        const count = element("span", "ct-card-group-count", group.docs.length);
+        if (group.color) count.dataset.cardColor = group.color;
+        toggle.replaceChildren(icon("iconRight"), element("span", "ct-card-group-label", group.label), count);
+        toggle.setAttribute("aria-label", `${group.label}，${group.docs.length} 项`);
+        const cards = element("div", "ct-card-layout");
+        Object.assign(group, {section, toggle, cards, shown: 0});
+        toggle.addEventListener("click", () => {
+            if (cards.hidden) this.includeCardGroup(group);
+            this.store.setCardGroupCollapsed(group.stateKey, !cards.hidden);
+        });
+        heading.append(toggle);
+        section.append(heading, cards);
+        this.grid.append(section);
+    }
+
+    includeCardGroup(target, offset = 0) {
+        let index = offset;
+        for (const group of this.cardGroups) {
+            if (group === target) break;
+            if (!this.store.collapsedCardGroups.has(group.stateKey)) index += group.docs.length;
+        }
+        this.limit = Math.max(this.limit, Math.ceil((index + 1) / CARD_PAGE_SIZE) * CARD_PAGE_SIZE);
+    }
+
+    syncCardPage() {
+        let available = this.limit;
+        let remaining = 0;
+        let firstPending;
+        for (const group of this.cardGroups) {
+            const expanded = !this.store.collapsedCardGroups.has(group.stateKey);
+            if (group.toggle) {
+                group.toggle.setAttribute("aria-expanded", String(expanded));
+                group.cards.hidden = !expanded;
+            }
+            const shown = expanded ? Math.min(available, group.docs.length) : 0;
+            available -= shown;
+            if (expanded && shown < group.docs.length) {
+                firstPending ??= group;
+                remaining += group.docs.length - shown;
+            }
+            for (const doc of group.docs.slice(shown, group.shown)) {
+                const key = this.store.previewKey(doc);
+                const node = this.cardNodes.get(key).article;
+                this.observer?.unobserve(node);
+                this.masonryObserver?.unobserve(node);
+                node.remove();
+                this.cardNodes.delete(key);
+            }
+            for (const doc of group.docs.slice(group.shown, shown)) {
+                const node = this.card(doc);
+                group.cards.append(node);
+                if (this.cardLayout === "masonry") this.masonryObserver.observe(node);
+                if (doc.folder || doc.bookmarkGroup || doc.unavailable) continue;
+                if (this.observer) this.observer.observe(node);
+                else this.store.hydrate(doc);
+            }
+            group.shown = shown;
+        }
+        // Keep the pagination sentinel at the cutoff, before headings for later groups.
+        if (firstPending?.section) {
+            if (firstPending.shown) firstPending.section.append(this.moreCards);
+            else firstPending.section.before(this.moreCards);
+        } else this.grid.after(this.moreCards);
         this.layoutMasonryCards();
+        this.updateCardPagination(remaining);
     }
 
-    loadMoreCards(limit = this.limit + CARD_PAGE_SIZE) {
+    loadMoreCards() {
         if (this.moreCards.hidden) return;
-        const docs = this.visibleCards();
-        const start = this.limit;
-        this.limit = limit;
-        this.appendCards(docs.slice(start, limit));
-        this.updateCardPagination(docs.length);
+        this.limit += CARD_PAGE_SIZE;
+        this.syncCardPage();
     }
 
-    updateCardPagination(total) {
+    updateCardPagination(remaining) {
         this.pageObserver?.unobserve(this.moreCards);
         this.moreCards.replaceChildren();
-        const remaining = total - this.limit;
         this.moreCards.hidden = remaining <= 0;
         if (this.moreCards.hidden) return;
         if (this.pageObserver) this.pageObserver.observe(this.moreCards);
@@ -1759,44 +1892,24 @@ export class CardTreeView {
         }
     }
 
-    timelineGroup(groups, time, currentYear) {
-        const date = time === null ? null : new Date(time);
-        const year = date?.getFullYear();
-        const month = date ? date.getMonth() + 1 : 0;
-        const day = date?.getDate();
-        const key = date
-            ? `${String(year).padStart(4, "0")}-${String(month).padStart(2, "0")}-${String(day).padStart(2, "0")}`
-            : "undated";
-        if (groups.has(key)) return groups.get(key);
-
-        const group = element("section", "ct-timeline-group");
-        const label = element("div", "ct-timeline-date");
-        if (date) {
-            const weekday = timelineWeekday.format(date);
-            const stamp = element("time", "ct-timeline-stamp");
-            stamp.dateTime = key;
-            const detail = element("span", "ct-timeline-detail");
-            detail.append(element("span", "", `${month}月`), element("span", "ct-timeline-divider", "/"), element("span", "", weekday));
-            stamp.append(element("span", "ct-timeline-day", day), detail);
-            if (year !== currentYear) stamp.append(element("span", "ct-timeline-year", year));
-            label.append(stamp);
-            group.setAttribute("aria-label", `${year}年${month}月${day}日，${weekday}`);
-        } else {
-            label.textContent = "日期未知";
-            group.setAttribute("aria-label", "日期未知");
-        }
-        label.setAttribute("aria-hidden", "true");
-        const cards = element("div", "ct-timeline-cards");
-        group.append(label, cards);
-        this.grid.append(group);
-        groups.set(key, cards);
-        return cards;
-    }
-
     empty(headline, detail) {
         const node = element("div", "ct-empty");
         node.append(icon("iconFileText"), element("h3", "", headline), element("p", "", detail));
         return node;
+    }
+
+    cardColor(doc) {
+        if (doc.bookmarkReference) return this.store.bookmarkColor(doc.bookmarkReference, doc.id);
+        return doc.bookmarkGroup || doc.unavailable ? "" : this.store.documentColor(doc.id);
+    }
+
+    applyCardColor(node, doc) {
+        if (!doc.bookmarkReference && !doc.bookmarkGroup && !doc.unavailable) this.markDocumentColor(node, doc.id);
+        else {
+            const color = this.cardColor(doc);
+            if (color) node.dataset.cardColor = color;
+            else delete node.dataset.cardColor;
+        }
     }
 
     card(doc) {
@@ -1805,10 +1918,7 @@ export class CardTreeView {
         article.dataset.docId = doc.id;
         article.dataset.previewKey = key;
         if (doc.bookmarkGroup) article.dataset.bookmarkDropGroup = doc.id;
-        if (doc.bookmarkReference) {
-            const color = this.store.bookmarkColor(doc.bookmarkReference, doc.id);
-            if (color) article.dataset.cardColor = color;
-        } else if (!doc.bookmarkGroup && !doc.unavailable) this.markDocumentColor(article, doc.id);
+        this.applyCardColor(article, doc);
         // Keep the action label available to assistive technology and tooltips,
         // while leaving the card header to display the document title only once.
         const main = button("", "ct-card-main");
@@ -1864,7 +1974,7 @@ export class CardTreeView {
             const label = element("span", "", `${doc.subFileCount} 篇`);
             label.append(element("span", "ct-card-children-suffix", "子笔记"));
             children.replaceChildren(label, icon("iconRight"));
-            children.addEventListener("click", () => this.selectDoc(doc));
+            children.addEventListener("click", () => this.run(() => this.selectDoc(doc)));
             footer.append(children);
         }
         const retry = button("重试摘要", "ct-card-retry");

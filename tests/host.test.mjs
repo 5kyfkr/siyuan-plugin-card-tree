@@ -118,7 +118,7 @@ test("docks use the frontend layout and update their own font size immediately",
         assert.equal(element.hasAttribute("data-compact-layout"), mobile);
         const menu = element.querySelector(".ct-mobile-options");
         assert.equal(menu.hidden, false);
-        assert.equal(menu.querySelector('[data-layout="timeline"]').hidden, false);
+        assert.equal(menu.querySelector('.ct-grouping-select').value, "none");
         assert.equal(menu.querySelector('[data-layout="grid"]').hidden, mobile);
         assert.equal(menu.querySelector('[data-layout="list"]').hidden, !mobile);
         if (mobile) {

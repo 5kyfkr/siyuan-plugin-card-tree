@@ -14,6 +14,7 @@ function mount(t, branches, host = "tab", settings = {}, actions = {open() {}}, 
         ResizeObserver: class {
             constructor(callback) { this.callback = callback; }
             observe() {}
+            unobserve() {}
             disconnect() {}
         },
     };
@@ -40,6 +41,13 @@ function mount(t, branches, host = "tab", settings = {}, actions = {open() {}}, 
 
 function doc(id, path, title, subFileCount = 0) {
     return {id, path, title, subFileCount, notebookId: "box", mtime: 1};
+}
+
+function chooseGrouping(root, mode) {
+    root.querySelector(".ct-more-toggle").click();
+    const select = root.querySelector(".ct-grouping-select");
+    select.value = mode;
+    select.dispatchEvent(new window.Event("change", {bubbles: true}));
 }
 
 test("tree nodes show notebook and document icons, with a fallback for invalid or missing images", async t => {
@@ -529,26 +537,20 @@ test("the desktop timeline groups cards by the local update day and preserves th
     const ids = (container = root) => [...container.querySelectorAll(".ct-card")].map(card => card.dataset.docId);
     assert.deepEqual(ids(), ["older", "second", "later", "invalid"]);
 
-    const choose = layout => {
-        root.querySelector(".ct-more-toggle").click();
-        const option = root.querySelector(`[data-layout="${layout}"]`);
-        assert.equal(option.hidden, false);
-        option.click();
-    };
-    choose("timeline");
-    const groups = [...root.querySelectorAll(".ct-timeline-group")];
+    chooseGrouping(root, "day");
+    const groups = [...root.querySelectorAll(".ct-card-group")];
     assert.deepEqual(groups.map(group => ids(group)), [["later", "second"], ["older"], ["invalid"]]);
-    assert.equal(groups[0].querySelector(".ct-timeline-stamp").dateTime, `${year}-01-01`);
-    assert.equal(groups[1].querySelector(".ct-timeline-year").textContent, String(year - 1));
-    assert.equal(groups[2].getAttribute("aria-label"), "日期未知");
+    assert.match(groups[0].querySelector(".ct-card-group-label").textContent, /^1月1日/);
+    assert.match(groups[1].querySelector(".ct-card-group-label").textContent, new RegExp(`^${year - 1}年12月31日`));
+    assert.equal(groups[2].querySelector(".ct-card-group-label").textContent, "日期未知");
     assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
     assert.equal(root.querySelector(".ct-timeline-sort").textContent, "最近更新");
-    assert.equal(store.settings().wideCardLayout, "timeline");
+    assert.equal(store.settings().wideCardGrouping, "day");
     assert.equal(store.sort, "title");
     assert.equal(root.querySelector(".ct-tree-pane").hidden, false);
 
-    choose("grid");
-    assert.equal(root.querySelector(".ct-timeline-group"), null);
+    chooseGrouping(root, "none");
+    assert.equal(root.querySelector(".ct-card-group"), null);
     assert.equal(root.querySelector(".ct-sort-trigger").hidden, false);
     assert.deepEqual(ids(), ["older", "second", "later", "invalid"]);
     assert.equal(filter.value, "笔记");
@@ -587,9 +589,8 @@ test("a restored timeline groups across pagination and locates a leaf by its tim
     const size = width => view.layoutObserver.callback([{contentRect: {width}}]);
     size(360);
     await store.start();
-    const timeline = root.querySelector('[data-layout="timeline"]');
-    assert.equal(root.dataset.layout, "timeline");
-    assert.equal(timeline.getAttribute("aria-pressed"), "true");
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.querySelector(".ct-grouping-select").value, "day");
     assert.equal(root.querySelectorAll(".ct-card").length, 40);
     assert.equal(root.querySelector('[data-doc-id="doc-0"]'), null);
 
@@ -597,16 +598,17 @@ test("a restored timeline groups across pagination and locates a leaf by its tim
     root.querySelector('[data-tree-key="box:/doc-0.sy"] .ct-tree-text').click();
     await new Promise(setImmediate);
     assert.equal(root.querySelector(".ct-card--target")?.dataset.docId, "doc-0");
-    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 1);
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
     assert.equal(root.querySelectorAll(".ct-card").length, 45);
     const card = root.querySelector(".ct-card");
     size(700);
     assert.equal(root.dataset.layout, "timeline");
     assert.equal(root.querySelector(".ct-card"), card);
-    root.querySelector('[data-layout="grid"]').click();
+    chooseGrouping(root, "none");
     size(360);
-    assert.equal(root.dataset.layout, "timeline");
-    root.querySelector('[data-layout="masonry"]').click();
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.querySelector(".ct-grouping-select").value, "day");
+    chooseGrouping(root, "none");
     assert.equal(root.dataset.layout, "masonry");
 });
 
@@ -931,7 +933,7 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
     assert.equal(menu.hidden, false);
     assert.equal(menu.querySelector('[data-layout="grid"]').hidden, false);
     assert.equal(menu.querySelector('[data-layout="masonry"]').hidden, true);
-    assert.equal(menu.querySelector('[data-layout="timeline"]').hidden, false);
+    assert.equal(menu.querySelector(".ct-grouping-select").value, "none");
     assert.equal(root.hasAttribute("data-compact-layout"), false);
     assert.equal(root.dataset.layout, undefined);
     assert.equal(root.querySelector(".ct-sort").closest(".ct-mobile-options"), menu);
@@ -987,8 +989,8 @@ test("a desktop tab restores the view chosen for each width", async t => {
         option(layout).click();
     };
     await store.start();
-    select("timeline");
-    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 1);
+    chooseGrouping(root, "day");
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
     root.querySelector(".ct-search-toggle").click();
     const filter = root.querySelector(".ct-search-input");
     filter.value = "First";
@@ -997,15 +999,15 @@ test("a desktop tab restores the view chosen for each width", async t => {
     resize(560);
     assert.equal(option("grid").hidden, true);
     assert.equal(option("list").getAttribute("aria-pressed"), "true");
-    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 0);
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 0);
     assert.equal(root.querySelector(".ct-sort-trigger").hidden, false);
     select("masonry");
     assert.equal(root.hasAttribute("data-compact-cards"), true);
 
     resize(561);
     assert.equal(option("masonry").hidden, true);
-    assert.equal(option("timeline").getAttribute("aria-pressed"), "true");
-    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 1);
+    assert.equal(root.querySelector(".ct-grouping-select").value, "day");
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
     assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
     assert.equal(filter.value, "First");
     assert.equal(root.querySelectorAll(".ct-card").length, 1);
@@ -1013,8 +1015,8 @@ test("a desktop tab restores the view chosen for each width", async t => {
     resize(560);
     resize(0);
     assert.equal(option("masonry").getAttribute("aria-pressed"), "true");
-    assert.equal(root.querySelectorAll(".ct-timeline-group").length, 0);
-    assert.equal(store.settings().wideCardLayout, "timeline");
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 0);
+    assert.equal(store.settings().wideCardGrouping, "day");
     assert.equal(store.settings().narrowCardLayout, "masonry");
 });
 
@@ -1236,9 +1238,11 @@ test("bookmark folders reuse card navigation and resolve moved documents by ID",
     await submit("索引");
     const top = store.bookmarkGroups[0];
     assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.grouping, "day");
     assert.equal(root.querySelector(".ct-create-folder").hidden, true);
     root.querySelector(".ct-up").click();
-    assert.equal(root.dataset.layout, "timeline");
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.grouping, "day");
     const treeMenu = id => root.querySelector(`[data-bookmark-group="${id}"]`).nextElementSibling.click();
     treeMenu(top.id);
     menu("bookmark-create");
@@ -1462,4 +1466,122 @@ test("desktop drops add bookmarks to the intended group and update the count nex
     assert.equal(count("other"), "1");
     store.setBookmark("other", b, false);
     assert.equal(count("other"), undefined);
+});
+
+
+test("weekly grouping crosses a year boundary and monthly grouping keeps each update date", async t => {
+    const dated = (id, date) => ({...doc(id, `/${id}.sy`, id), mtime: date / 1000});
+    const entries = [
+        dated("sunday", new Date(2027, 0, 3, 9)),
+        dated("monday", new Date(2027, 0, 4, 9)),
+        dated("december", new Date(2026, 11, 31, 9)),
+    ];
+    const {store, root} = mount(t, {"/": entries}, "tab", {wideCardGrouping: "week"});
+    const sections = () => [...root.querySelectorAll(".ct-card-group")];
+    const cardsByGroup = () => sections().map(section => [...section.querySelectorAll(".ct-card")].map(card => card.dataset.docId));
+    await store.start();
+    assert.deepEqual(cardsByGroup(), [["monday"], ["sunday", "december"]]);
+    assert.equal(sections()[1].querySelector(".ct-card-group-label").textContent, "2026年12月28日 – 2027年1月3日");
+    const toggle = sections()[0].querySelector(".ct-card-group-toggle");
+    toggle.click();
+    const reopened = new CardTreeStore(store.api, store.settings());
+    assert.equal(reopened.collapsedCardGroups.size, 1);
+    chooseGrouping(root, "month");
+    assert.deepEqual(cardsByGroup(), [["monday", "sunday"], ["december"]]);
+    assert.equal(root.querySelector('[data-doc-id="sunday"] time').dateTime, new Date(2027, 0, 3, 9).toISOString());
+    chooseGrouping(root, "week");
+    assert.equal(sections()[0].querySelector("button").getAttribute("aria-expanded"), "false");
+});
+
+test("collapsed card groups free their page slots and navigation restores a targeted group", async t => {
+    const entries = Array.from({length: 50}, (_, i) => doc(`note-${i}`, `/note-${i}.sy`, `笔记 ${i}`));
+    const {store, root, view} = mount(t, {"/": entries}, "tab", {wideCardGrouping: "pinned"});
+    let pins = entries.slice(0, 45);
+    store.api.pinnedDocs = async () => pins;
+    await store.start();
+    const groups = () => [...root.querySelectorAll(".ct-card-group")];
+    const counts = () => groups().map(group => group.querySelectorAll(".ct-card").length);
+    assert.deepEqual(counts(), [40, 0]);
+    groups()[0].querySelector(".ct-card-group-toggle").click();
+    assert.deepEqual(counts(), [0, 5]);
+    assert.equal(view.moreCards.hidden, true);
+    assert.deepEqual(groups().map(group => group.querySelector(".ct-card-group-count").textContent), ["45", "5"]);
+    view.focusCard(entries[43]);
+    assert.equal(root.querySelector(".ct-card--target").dataset.docId, entries[43].id);
+    assert.deepEqual(counts(), [45, 5]);
+    pins = [entries.at(-1)];
+    await store.loadPinnedDocs();
+    assert.equal(groups()[0].querySelector(".ct-card").dataset.docId, entries.at(-1).id);
+    assert.deepEqual(counts(), [1, 49]);
+});
+
+test("narrow date grouping can switch between single cards and masonry", async t => {
+    const entries = [doc("first", "/first.sy", "第一篇"), doc("second", "/second.sy", "第二篇")];
+    const {store, root} = mount(t, {"/": entries}, "mobile", {narrowCardGrouping: "month"});
+    await store.start();
+    const group = root.querySelector(".ct-card-group");
+    const toggle = group.querySelector(".ct-card-group-toggle");
+    assert.equal(root.dataset.layout, "list");
+    toggle.click();
+    root.querySelector(".ct-more-toggle").click();
+    const masonry = root.querySelector('[data-layout="masonry"]');
+    assert.equal(masonry.closest(".ct-layout-options").hidden, false);
+    masonry.click();
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.dataset.grouping, "month");
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.click();
+    assert.equal(group.querySelectorAll(".ct-card").length, 2);
+    assert.ok([...group.querySelectorAll(".ct-card")].every(card => card.style.getPropertyValue("--ct-card-span")));
+});
+
+test("color grouping keeps layout and sort, and reacts to document and bookmark color changes", async t => {
+    const entries = [doc("a", "/a.sy", "B"), doc("b", "/b.sy", "A"), doc("c", "/c.sy", "C")];
+    const {store, root, view} = mount(t, {"/": entries}, "mobile", {
+        sort: "title", narrowCardLayout: "masonry", narrowCardGrouping: "color",
+        documentColors: {a: "red", b: "red"}, bookmarkGroups: [{id: "group", name: "书签", docs: ["a", "b"]}],
+    });
+    store.api.blockInfo = async id => ({box: "box", rootID: id, path: `/${id}.sy`, rootTitle: entries.find(doc => doc.id === id).title});
+    const groups = () => [...root.querySelectorAll(".ct-card-group")].map(group => [group.querySelector(".ct-card-group-label").textContent,
+        [...group.querySelectorAll(".ct-card")].map(card => card.dataset.docId)]);
+    await store.start();
+    assert.equal(root.dataset.layout, "masonry");
+    assert.deepEqual(groups(), [["红色", ["b", "a"]], ["未着色", ["c"]]]);
+    store.setDocumentColor("b", "blue");
+    assert.deepEqual(groups(), [["红色", ["a"]], ["蓝色", ["b"]], ["未着色", ["c"]]]);
+    await view.selectBookmarkGroup("group");
+    assert.deepEqual(groups(), [["未着色", ["b", "a"]]]);
+    store.setBookmarkColor("group", "a", "green");
+    assert.deepEqual(groups(), [["绿色", ["a"]], ["未着色", ["b"]]]);
+});
+
+test("document bookmarks reuse the child count button with cached and batched metadata", async t => {
+    const cached = doc("cached", "/cached.sy", "缓存文档", 2);
+    const child = doc("child", "/folder/note/child.sy", "子文档");
+    const uncachedPath = "/folder/note.sy";
+    const requests = [];
+    const opened = [];
+    const {store, root, view} = mount(t, {"/": [cached], [uncachedPath]: [child]}, "tab", {
+        bookmarkGroups: [{id: "group", name: "书签", docs: ["cached", "note", "block"]}],
+    }, {open: id => opened.push(id), openBlock: id => opened.push(id)});
+    store.api.blockInfo = async id => id === cached.id ? {box: "box", rootID: id, path: cached.path, rootTitle: cached.title}
+        : {box: "box", rootID: "note", path: uncachedPath, rootTitle: "嵌套文档"};
+    store.api.docsInfo = async ids => {
+        requests.push(ids);
+        return new Map([["note", {subFileCount: 1, mtime: 2}]]);
+    };
+    await store.start();
+    await view.selectBookmarkGroup("group");
+    const card = id => root.querySelector(`[data-doc-id="${id}"]`);
+    assert.deepEqual(requests, [["note"]]);
+    assert.equal(card("cached").querySelector(".ct-card-children").getAttribute("aria-label"), "2 篇子笔记");
+    assert.equal(card("block").querySelector(".ct-card-children"), null);
+    card("block").querySelector(".ct-card-main").click();
+    card("note").querySelector(".ct-card-main").click();
+    assert.deepEqual(opened, ["block", "note"]);
+    card("note").querySelector(".ct-card-children").click();
+    await new Promise(setImmediate);
+    assert.equal(view.bookmarkGroupId, null);
+    assert.equal(store.selection.path, uncachedPath);
+    assert.ok(card("child"));
 });

@@ -104,20 +104,26 @@ test("card density persists and rejects unknown modes", () => {
     assert.equal(store.cardDensity, "compact");
 });
 
-test("card views save independently and migrate the old shared timeline preference", () => {
+test("grouping migrates the old timeline and preserves the regular view for each width", () => {
     const api = fakeAPI();
     const saved = [];
     const store = new CardTreeStore(api, {timeline: true, mobileLayout: "masonry"}, data => saved.push(data));
-    assert.equal(store.wideCardLayout, "timeline");
-    assert.equal(store.narrowCardLayout, "timeline");
-    assert.equal(new CardTreeStore(api, {mobileLayout: "masonry"}).narrowCardLayout, "masonry");
+    assert.equal(store.wideCardGrouping, "day");
+    assert.equal(store.narrowCardGrouping, "day");
+    assert.equal(store.wideCardLayout, "grid");
+    assert.equal(store.narrowCardLayout, "masonry");
 
-    store.setCardLayout("grid");
-    assert.equal(saved.at(-1).narrowCardLayout, "timeline");
-    store.setCardLayout("masonry", true);
+    store.setCardGrouping("none");
+    store.setCardGrouping("week", true);
+    store.setCardGrouping("invalid", true);
+    store.setCardLayout("list", true);
     const restored = new CardTreeStore(api, saved.at(-1));
-    assert.equal(restored.wideCardLayout, "grid");
-    assert.equal(restored.narrowCardLayout, "masonry");
+    assert.equal(restored.wideCardGrouping, "none");
+    assert.equal(restored.narrowCardGrouping, "week");
+    assert.equal(restored.narrowCardLayout, "list");
+    const independent = new CardTreeStore(api, {wideCardLayout: "timeline", narrowCardLayout: "masonry"});
+    assert.equal(independent.wideCardGrouping, "day");
+    assert.equal(independent.narrowCardGrouping, "none");
 });
 
 test("creating a child document refreshes its parent branch", async () => {
