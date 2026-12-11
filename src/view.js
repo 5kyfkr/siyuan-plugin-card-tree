@@ -45,6 +45,21 @@ function icon(name) {
     return svg;
 }
 
+function pinIndicator() {
+    const node = element("span", "ct-pin-indicator");
+    node.setAttribute("role", "img");
+    node.setAttribute("aria-label", "已置顶");
+    node.title = "已置顶";
+    node.append(icon("iconPin"));
+    return node;
+}
+
+function openIndicator() {
+    const node = icon("iconOpen");
+    node.classList.add("ct-tree-open-indicator");
+    return node;
+}
+
 function documentIcon(doc, fallbackName = doc.path === "/" ? "iconFilesRoot" : "iconFile") {
     const fallback = () => fallbackName ? icon(fallbackName) : null;
     const value = typeof doc.icon === "string" ? doc.icon.trim().replaceAll("&amp;", "&") : "";
@@ -500,6 +515,7 @@ export class CardTreeView {
                 if (change.treeSections) this.syncTreeSections();
                 if (change.tree) {
                     this.renderTree();
+                    if (change.pinsChanged) this.renderRecentDocs();
                     if (change.pinsChanged && this.cardGrouping === "pinned") this.renderCards();
                     else this.renderStatus();
                 }
@@ -1443,7 +1459,11 @@ export class CardTreeView {
         const active = document.activeElement?.dataset?.treeKey;
         const pins = this.store.pinnedDocs;
         this.pinnedDocIds = new Set(pins.map(doc => doc.id));
-        for (const {doc, pin} of this.cardNodes.values()) pin.hidden = !this.pinnedDocIds.has(doc.id);
+        for (const {doc, pin, bookmarkPin} of this.cardNodes.values()) {
+            const pinned = this.pinnedDocIds.has(doc.id);
+            pin.hidden = !pinned || Boolean(doc.bookmarkReference);
+            bookmarkPin.hidden = !pinned || !doc.bookmarkReference;
+        }
         this.pinned.hidden = pins.length === 0;
         this.pinnedTree.replaceChildren(...pins.map(doc => this.treeNode(doc, 1, doc.id)));
         this.renderBookmarkTree();
@@ -1503,15 +1523,24 @@ export class CardTreeView {
         let nextFocus;
         this.recentList.replaceChildren(...docs.map(doc => {
             const title = doc.title || "未命名文档";
-            const row = button(title, "ct-tree-row ct-recent-row");
-            row.dataset.recentId = doc.rootID;
+            const row = element("div", "ct-tree-row ct-recent-row");
             this.markDocumentColor(row, doc.rootID);
-            row.setAttribute("aria-haspopup", "menu");
-            row.setAttribute("aria-expanded", "false");
-            if (activeId === doc.rootID) nextFocus = row;
-            row.replaceChildren(documentIcon(doc), element("span", "ct-tree-text", title));
-            row.addEventListener("click", () => this.actions.open(doc.rootID));
-            row.addEventListener("contextmenu", event => this.showRecentContextMenu(doc, event, row));
+            const open = button(title, "ct-recent-open");
+            open.dataset.recentId = doc.rootID;
+            open.title = "打开正文：" + title;
+            open.setAttribute("aria-label", title + "，打开正文");
+            if (activeId === doc.rootID) nextFocus = open;
+            open.replaceChildren(documentIcon(doc), element("span", "ct-tree-text", title));
+            if (this.pinnedDocIds.has(doc.rootID)) open.append(pinIndicator());
+            open.append(openIndicator());
+            open.addEventListener("click", () => this.actions.open(doc.rootID));
+            const menu = button("最近文档菜单：" + title, "ct-button ct-tree-menu", "iconMore");
+            menu.dataset.recentId = doc.rootID;
+            menu.setAttribute("aria-haspopup", "menu");
+            menu.setAttribute("aria-expanded", "false");
+            menu.addEventListener("click", event => this.showRecentContextMenu(doc, event, menu));
+            row.addEventListener("contextmenu", event => this.showRecentContextMenu(doc, event, menu));
+            row.append(open, menu);
             const item = element("li");
             item.append(row);
             return item;
@@ -1550,6 +1579,8 @@ export class CardTreeView {
         const treeIcon = doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
         row.append(toggle, treeIcon, element("span", "ct-tree-text", doc.title));
         if (doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
+        if (this.pinnedDocIds.has(doc.id)) row.append(pinIndicator());
+        if (pinnedRoot) row.append(openIndicator());
         if (doc.id || path === "/") {
             const menu = button(doc.id ? "笔记菜单" : "笔记本菜单", "ct-button ct-tree-menu", "iconMore");
             menu.setAttribute("aria-haspopup", "menu");
@@ -1967,13 +1998,20 @@ export class CardTreeView {
         menu.addEventListener("click", event => this.showContextMenu(doc, event, menu));
         if (!this.mobile) article.addEventListener("contextmenu", event => this.showContextMenu(doc, event, menu));
         footer.append(menu);
+        const bookmarkMeta = doc.bookmarkReference ? element("span", "ct-card-bookmark-meta") : null;
         if (!doc.folder && doc.subFileCount > 0) {
             const children = button(`${doc.subFileCount} 篇子笔记`, "ct-card-children");
             const label = element("span", "", `${doc.subFileCount} 篇`);
             label.append(element("span", "ct-card-children-suffix", "子笔记"));
             children.replaceChildren(label, icon("iconRight"));
             children.addEventListener("click", () => this.run(() => this.selectDoc(doc)));
-            footer.append(children);
+            (bookmarkMeta || footer).append(children);
+        }
+        const bookmarkPin = pinIndicator();
+        bookmarkPin.hidden = !this.pinnedDocIds.has(doc.id) || !doc.bookmarkReference;
+        if (bookmarkMeta) {
+            bookmarkMeta.append(bookmarkPin);
+            footer.append(bookmarkMeta);
         }
         const retry = button("重试摘要", "ct-card-retry");
         retry.hidden = true;
@@ -1981,10 +2019,10 @@ export class CardTreeView {
         const pin = element("span", "ct-card-pin");
         pin.setAttribute("role", "img");
         pin.setAttribute("aria-label", "已置顶");
-        pin.hidden = !this.pinnedDocIds.has(doc.id);
+        pin.hidden = !this.pinnedDocIds.has(doc.id) || Boolean(doc.bookmarkReference);
         pin.append(icon("iconPin"));
         article.append(main, retry, footer, pin);
-        this.cardNodes.set(key, {doc, article, excerpt, cover, retry, pin});
+        this.cardNodes.set(key, {doc, article, excerpt, cover, retry, pin, bookmarkPin});
         this.updatePreview(key);
         return article;
     }

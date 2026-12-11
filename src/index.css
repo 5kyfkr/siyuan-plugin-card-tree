@@ -71,7 +71,10 @@
 .ct-tree-section-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
 
 .ct-recent-row::before { content: ""; flex: 0 0 var(--ct-tree-action-width); }
-.ct-recent-row { width: 100%; --ct-depth: 0; border: 0; background: transparent; color: inherit; font-size: inherit; text-align: left; }
+.ct-recent-row { width: 100%; --ct-depth: 0; }
+.ct-recent-open { display: flex; flex: 1 1 auto; align-items: center; gap: 6px; align-self: stretch; min-width: 0; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; font: inherit; }
+.ct-recent-open:focus-visible { outline: 2px solid var(--ct-accent); outline-offset: -2px; border-radius: 3px; }
+.ct-recent-row > .ct-tree-menu { display: inline-flex; flex: 0 0 24px; width: 24px; height: 24px; align-self: center; }
 .ct-notebooks { padding-inline: 8px; }
 .ct-tree-heading { display: flex; align-items: center; gap: 4px; }
 .ct-tree-heading .ct-tree-section-toggle { flex: 1; }
@@ -99,6 +102,10 @@
 .ct-tree-row > svg { color: var(--ct-muted); }
 .ct-tree-icon { display: block; object-fit: contain; text-align: center; font-size: 14px; line-height: 14px; }
 .ct-tree-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; flex: 1; }
+.ct-pin-indicator { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--ct-accent); }
+.ct-pin-indicator svg { width: 12px; height: 12px; }
+.ct-card-bookmark-meta { display: inline-flex; align-items: center; gap: 2px; flex: 0 0 auto; margin-inline-start: auto; }
+.ct-card-bookmark-meta > .ct-pin-indicator { width: 14px; height: 14px; }
 .ct-tree-arrow { display: inline-flex; align-items: center; justify-content: center; width: var(--ct-tree-action-width); height: 24px; padding: 0; border: 0; color: var(--ct-muted); background: transparent; flex-shrink: 0; border-radius: 3px; }
 .ct-tree-arrow svg { width: 10px; height: 10px; transition: transform .15s ease-out; }
 .ct-tree-arrow--expanded svg { transform: rotate(90deg); }
@@ -142,7 +149,7 @@
 .ct-bookmark-search-result:is(:hover, :focus-visible) { background: var(--ct-selected); }
 .ct-create-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
 .ct-main { --ct-card-inset: 12px; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; padding: 0 var(--ct-card-inset); background: var(--ct-card-canvas); }
-/* Place the overlay in the existing padding outside the card scroll area. */
+/* Float the scrollbar in the existing right inset without changing the card layout. */
 .ct-main > .ct-scroll-area { overflow: visible; }
 .ct-main > .ct-scroll-area > .ct-scrollbar { right: calc(-1 * var(--ct-card-inset)); width: var(--ct-card-inset); }
 .ct-context-count { display: inline-flex; align-items: center; flex: 0 0 auto; min-height: 24px; padding: 3px 8px; border: 1px solid var(--ct-accent); border-radius: 999px; color: var(--ct-accent); background: var(--ct-selected); font-size: var(--ct-font-meta); line-height: 1.4; white-space: nowrap; }
@@ -162,7 +169,7 @@
 .ct-workspace .ct-card--folder { height: auto; }
 .ct-card--target { border-color: var(--ct-accent); box-shadow: inset 0 0 0 1px var(--ct-accent); }
 @media (hover: hover) and (pointer: fine) {
-    .ct-card:not(.ct-card--target):hover { border-color: var(--ct-accent); }
+    .ct-card:not(.ct-card--target):hover { z-index: 2; border-color: var(--ct-accent); }
 }
 .ct-card-main { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; padding: 12px 12px 4px; background: transparent; border: 0; text-align: left; color: inherit; width: 100%; min-width: 0; }
 .ct-card-title { display: flex; gap: 6px; min-width: 0; flex: 0 0 auto; font-size: var(--ct-font-card-title); font-weight: 650; line-height: var(--ct-card-title-line); margin: 0 0 6px; }
@@ -372,7 +379,7 @@
     position: sticky;
     /* Cover the top padding when the group reaches the scroll edge. */
     inset-block-start: calc(-1 * var(--ct-card-scroll-top));
-    z-index: 1;
+    z-index: 3;
     margin: 0;
     background: var(--ct-card-canvas);
 }
@@ -496,4 +503,5 @@
 .ct-tree-row[data-bookmark-drop] { background: var(--ct-selected); }
 .ct-bookmark-label { display: flex; flex: 1; align-items: center; gap: 6px; min-width: 0; border: 0; padding: 4px 0; background: transparent; color: inherit; text-align: left; font: inherit; }
 .ct-bookmark-label svg { flex: 0 0 14px; width: 14px; height: 14px; }
+.ct-tree-open-indicator { flex: 0 0 12px; width: 12px !important; height: 12px !important; opacity: .72; }
 .ct-create-dialog-choice { width: 100%; }

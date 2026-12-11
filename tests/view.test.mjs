@@ -115,7 +115,7 @@ test("the sidebar uses kernel pins and recent documents and keeps its pin menu i
     assert.equal(store.selection.path, "/");
     pinnedChild.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
     assert.deepEqual(opened, [other.id, child.id, child.id]);
-    const recent = root.querySelector(".ct-recent-row");
+    const recent = root.querySelector(".ct-recent-open");
     assert.equal(recent.querySelector(".ct-tree-text").textContent, "Child");
     opened.length = 0;
     recent.click();
@@ -163,6 +163,11 @@ test("recent documents open the shared context menu with their current notebook 
 
     const row = root.querySelector(".ct-recent-row");
     const menu = root.querySelector(".ct-context-menu");
+    const menuButton = row.querySelector(".ct-tree-menu");
+    assert.ok(menuButton);
+    menuButton.click();
+    await new Promise(setImmediate);
+    assert.equal(menu.hidden, false);
     const rightClick = () => {
         const event = new window.MouseEvent("contextmenu", {bubbles: true, cancelable: true, clientX: 40, clientY: 60});
         row.dispatchEvent(event);

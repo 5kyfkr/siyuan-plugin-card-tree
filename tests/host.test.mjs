@@ -166,7 +166,7 @@ test("recent document settings control the sidebar sort, title and displayed cou
     const toggle = sidebar.querySelector(".ct-tree-section-toggle");
     const select = plugin.setting.items.find(item => item.title === "最近文档").createActionElement();
     const count = plugin.setting.items.find(item => item.title === "最近文档数量").createActionElement();
-    const rowIds = () => [...sidebar.querySelectorAll("[data-recent-id]")].map(row => row.dataset.recentId);
+    const rowIds = () => [...sidebar.querySelectorAll(".ct-recent-open")].map(row => row.dataset.recentId);
     assert.equal(count.value, "10");
     assert.deepEqual(rowIds(), Array.from({length: 10}, (_, index) => "viewedAt-" + index));
     assert.equal(sidebar.querySelector("select"), null);
