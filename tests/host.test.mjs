@@ -120,7 +120,7 @@ test("docks use the frontend layout and update their own font size immediately",
         assert.equal(menu.hidden, false);
         assert.equal(menu.querySelector('.ct-grouping-select').value, "none");
         assert.equal(menu.querySelector('[data-layout="grid"]').hidden, mobile);
-        assert.equal(menu.querySelector('[data-layout="list"]').hidden, !mobile);
+        assert.equal(menu.querySelector('[data-layout="list"]').hidden, false);
         if (mobile) {
             menu.querySelector(".ct-more-toggle").click();
             const settings = [...menu.querySelectorAll("button")].find(button => button.textContent === "插件设置");

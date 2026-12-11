@@ -15,7 +15,7 @@ export const MAX_RECENT_DOC_COUNT = 256;
 const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
 const DEFAULT_DESKTOP_FONT_SIZE = 13;
 const DEFAULT_MOBILE_FONT_SIZE = 12;
-const WIDE_CARD_LAYOUTS = ["grid"];
+const WIDE_CARD_LAYOUTS = ["grid", "list"];
 const NARROW_CARD_LAYOUTS = ["list", "masonry"];
 const MAX_COLLAPSED_CARD_GROUPS = 300;
 
@@ -102,7 +102,9 @@ export class CardTreeStore {
         // Older settings applied the timeline to every width.
         const legacyTimeline = settings.timeline === true;
         const legacyNarrowLayout = settings.mobileLayout === "masonry" ? "masonry" : "list";
-        this.wideCardLayout = "grid";
+        this.wideCardLayout = WIDE_CARD_LAYOUTS.includes(settings.wideCardLayout)
+            ? settings.wideCardLayout
+            : settings.wideCardLayout === "timeline" || legacyTimeline ? "list" : "grid";
         this.narrowCardLayout = NARROW_CARD_LAYOUTS.includes(settings.narrowCardLayout)
             ? settings.narrowCardLayout : legacyNarrowLayout;
         for (const width of ["wide", "narrow"]) {

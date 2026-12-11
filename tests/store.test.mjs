@@ -110,7 +110,7 @@ test("grouping migrates the old timeline and preserves the regular view for each
     const store = new CardTreeStore(api, {timeline: true, mobileLayout: "masonry"}, data => saved.push(data));
     assert.equal(store.wideCardGrouping, "day");
     assert.equal(store.narrowCardGrouping, "day");
-    assert.equal(store.wideCardLayout, "grid");
+    assert.equal(store.wideCardLayout, "list");
     assert.equal(store.narrowCardLayout, "masonry");
 
     store.setCardGrouping("none");
@@ -123,6 +123,7 @@ test("grouping migrates the old timeline and preserves the regular view for each
     assert.equal(restored.narrowCardLayout, "list");
     const independent = new CardTreeStore(api, {wideCardLayout: "timeline", narrowCardLayout: "masonry"});
     assert.equal(independent.wideCardGrouping, "day");
+    assert.equal(independent.wideCardLayout, "list");
     assert.equal(independent.narrowCardGrouping, "none");
 });
 

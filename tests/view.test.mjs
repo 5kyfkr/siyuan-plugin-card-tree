@@ -544,7 +544,20 @@ test("the desktop timeline groups cards by the local update day and preserves th
     assert.match(groups[1].querySelector(".ct-card-group-label").textContent, new RegExp(`^${year - 1}年12月31日`));
     assert.equal(groups[2].querySelector(".ct-card-group-label").textContent, "日期未知");
     assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
-    assert.equal(root.querySelector(".ct-timeline-sort").textContent, "最近更新");
+    assert.equal(root.querySelector(".ct-grouping-sort").textContent, "最近更新");
+    assert.equal(root.dataset.layout, undefined);
+    root.querySelector(".ct-more-toggle").click();
+    const gridView = root.querySelector('[data-layout="grid"]');
+    const singleView = root.querySelector('[data-layout="list"]');
+    assert.equal(gridView.hidden, false);
+    assert.equal(singleView.hidden, false);
+    singleView.click();
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 3);
+    root.querySelector(".ct-more-toggle").click();
+    gridView.click();
+    assert.equal(root.dataset.layout, undefined);
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 3);
     assert.equal(store.settings().wideCardGrouping, "day");
     assert.equal(store.sort, "title");
     assert.equal(root.querySelector(".ct-tree-pane").hidden, false);
@@ -602,7 +615,7 @@ test("a restored timeline groups across pagination and locates a leaf by its tim
     assert.equal(root.querySelectorAll(".ct-card").length, 45);
     const card = root.querySelector(".ct-card");
     size(700);
-    assert.equal(root.dataset.layout, "timeline");
+    assert.equal(root.dataset.layout, "list");
     assert.equal(root.querySelector(".ct-card"), card);
     chooseGrouping(root, "none");
     size(360);
@@ -1009,6 +1022,14 @@ test("a desktop tab restores the view chosen for each width", async t => {
     assert.equal(root.querySelector(".ct-grouping-select").value, "day");
     assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
     assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
+    assert.equal(option("grid").hidden, false);
+    assert.equal(option("list").hidden, false);
+    select("list");
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
+    select("grid");
+    assert.equal(root.dataset.layout, undefined);
+    assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
     assert.equal(filter.value, "First");
     assert.equal(root.querySelectorAll(".ct-card").length, 1);
 

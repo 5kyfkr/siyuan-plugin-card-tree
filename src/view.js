@@ -140,7 +140,7 @@ export class CardTreeView {
                                 <span class="ct-sort-value"></span>
                                 <svg aria-hidden="true"><use href="#iconRight"></use></svg>
                             </button>
-                            <div class="ct-mobile-option ct-timeline-sort" hidden>${menuIcon("clock-counter-clockwise")}最近更新</div>
+                            <div class="ct-mobile-option ct-grouping-sort" hidden>${menuIcon("clock-counter-clockwise")}最近更新</div>
                             <div class="ct-sort-menu" role="listbox" aria-label="排序选项" hidden>
                                 <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="tree">${menuIcon(sortIcons.tree)}文档树顺序</button>
                                 <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="updated">${menuIcon(sortIcons.updated)}最近更新</button>
@@ -266,7 +266,7 @@ export class CardTreeView {
         this.sort = root.querySelector(".ct-sort");
         this.sortTrigger = this.sort.querySelector(".ct-sort-trigger");
         this.sortValue = this.sort.querySelector(".ct-sort-value");
-        this.timelineSort = this.sort.querySelector(".ct-timeline-sort");
+        this.groupingSort = this.sort.querySelector(".ct-grouping-sort");
         this.sortMenu = this.sort.querySelector(".ct-sort-menu");
         this.sortOptions = Array.from(this.sortMenu.querySelectorAll("[data-sort]"));
         this.sortMenu.id = `ct-sort-menu-${++nextSortMenuId}`;
@@ -576,9 +576,7 @@ export class CardTreeView {
     }
 
     get cardLayout() {
-        if (this.narrowView) return this.store.narrowCardLayout;
-        if (isDateGrouping(this.cardGrouping)) return "timeline";
-        return this.store.wideCardLayout;
+        return this.narrowView ? this.store.narrowCardLayout : this.store.wideCardLayout;
     }
 
     applyAppearance() {
@@ -745,16 +743,16 @@ export class CardTreeView {
         const dateGrouping = isDateGrouping(this.cardGrouping);
         this.root.toggleAttribute("data-compact-cards", this.compactLayout || layout === "list" || layout === "masonry");
         this.root.dataset.grouping = this.groupingSelect.value = this.cardGrouping;
-        this.layoutOptions.hidden = layout === "timeline";
+        this.layoutOptions.hidden = false;
         if (layout === "grid") delete this.root.dataset.layout;
         else this.root.dataset.layout = layout;
         for (const choice of this.layoutChoices) {
             const mode = choice.dataset.layout;
-            choice.hidden = mode === "grid" ? this.narrowView : !this.narrowView;
+            choice.hidden = mode === "masonry" ? !this.narrowView : mode === "grid" && this.narrowView;
             choice.setAttribute("aria-pressed", String(mode === layout));
         }
         this.sortTrigger.hidden = dateGrouping;
-        this.timelineSort.hidden = !dateGrouping;
+        this.groupingSort.hidden = !dateGrouping;
         if (dateGrouping) this.setSortOpen(false);
         if (layout !== "masonry") {
             this.masonryObserver?.disconnect();
