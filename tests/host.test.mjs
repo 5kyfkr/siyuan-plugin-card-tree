@@ -119,8 +119,8 @@ test("docks use the frontend layout and update their own font size immediately",
         const menu = element.querySelector(".ct-mobile-options");
         assert.equal(menu.hidden, false);
         assert.equal(menu.querySelector('.ct-grouping-select').value, "none");
-        assert.equal(menu.querySelector('[data-layout="grid"]').hidden, mobile);
-        assert.equal(menu.querySelector('[data-layout="list"]').hidden, false);
+        assert.equal(menu.querySelector('.ct-layout-select option[value="grid"]').hidden, mobile);
+        assert.equal(menu.querySelector('.ct-layout-select option[value="list"]').hidden, false);
         if (mobile) {
             menu.querySelector(".ct-more-toggle").click();
             const settings = [...menu.querySelectorAll("button")].find(button => button.textContent === "插件设置");
@@ -271,7 +271,7 @@ test("desktop and compact card heights save independently from settings", async 
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
     const element = dom.window.document.createElement("div");
     calls.docks[0].init.call({element});
-    const input = plugin.setting.items.find(item => item.title === "卡片固定高度").createActionElement();
+    const input = plugin.setting.items.find(item => item.title === "卡片高度上限").createActionElement();
     assert.equal(input.min, "100");
     assert.equal(input.value, "300");
     input.value = "100";
@@ -723,4 +723,47 @@ test("a late sync read cannot replace a newer local bookmark edit", async t => {
     await plugin.flushSettings();
     assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["old", "local"]);
     assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);
+});
+
+test("Dock lock suspends only native tree clicks and all Dock entry points use the main editor", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {document} = dom.window;
+    const root = document.body.appendChild(document.createElement("div"));
+    const tab = document.body.appendChild(document.createElement("div"));
+    const store = plugin.store;
+    const doc = {id: "p", notebookId: "box", path: "/p.sy", title: "Parent", subFileCount: 1};
+    store.notebooks = [{id: "box", name: "Notebook"}];
+    store.branches.set("box:/", [doc]);
+    store.branches.set("box:/p.sy", []);
+    store.documents.set("box:/p.sy", doc);
+    store.pinnedDocs = [doc];
+    store.recentDocs = [{rootID: "p", title: "Parent"}];
+    store.api.preview = async () => ({content: ""});
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    plugin.mount(root, "dock");
+    plugin.mount(tab, "tab");
+    const view = plugin.views.get(root);
+    view.updateLayout(420);
+    document.body.insertAdjacentHTML("beforeend", '<div class="sy__file"><ul data-url="box"><li data-node-id="p" data-path="/p.sy" data-type="navigation-file"><span class="b3-list-item__text">Parent</span></li></ul></div>');
+    const native = document.querySelector(".b3-list-item__text");
+    view.moreToggle.click();
+    root.querySelector(".ct-lock-toggle").click();
+    assert.equal(view.lockIndicator.hidden, false);
+    native.click();
+    assert.equal(store.selection.path, "/");
+    root.querySelector(".ct-card-main").click();
+    root.querySelector(".ct-pinned-tree .ct-tree-row").click();
+    root.querySelector(".ct-recent-open").click();
+    view.lockIndicator.click();
+    native.click();
+    await new Promise(setImmediate);
+    assert.equal(store.selection.path, "/p.sy");
+    view.mobileTitle.dispatchEvent(new dom.window.KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
+    view.updateLayout(600);
+    root.querySelector(".ct-crumb-current").click();
+    tab.querySelector(".ct-crumb-current").click();
+    assert.deepEqual(calls.documents.map(doc => [doc.id, doc.position]), [
+        ["p", undefined], ["p", undefined], ["p", undefined], ["p", undefined], ["p", undefined], ["p", "right"],
+    ]);
 });

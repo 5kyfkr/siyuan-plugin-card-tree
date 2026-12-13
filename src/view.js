@@ -7,8 +7,6 @@ import {BOOKMARK_COLORS, RECENT_DOC_LABELS} from "./store.js";
 
 const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 const CARD_PAGE_SIZE = 40;
-let nextSortMenuId = 0;
-const sortIcons = {tree: "tree-view", updated: "clock-counter-clockwise", title: "text-aa"};
 const contextIcons = {
     "create-child": "file-plus", "create-folder": "folder-plus", "open-folder-doc": "file-text",
     "bookmark-add": "bookmark-simple", "bookmark-remove": "folder-minus", "bookmark-create": "folder-plus",
@@ -127,13 +125,15 @@ export class CardTreeView {
         this.compact = false;
         this.compactLayout = false;
         this.cardNodes = new Map();
+        this.returnPositions = new Map();
+        this.followLocked = false;
         this.destroyed = false;
         this.root.classList.add("ct-workspace");
         this.root.dataset.host = host;
         this.applyAppearance();
         this.root.innerHTML = `
             <div class="ct-toolbar">
-                <button type="button" class="ct-button ct-tree-toggle" aria-label="切换文档树" title="切换文档树"><svg aria-hidden="true"><use href="#iconFiles"></use></svg></button>
+                <button type="button" class="ct-button ct-tree-toggle" aria-label="切换文档树" title="切换文档树">${menuIcon("tree-view-regular")}</button>
                 <button type="button" class="ct-button ct-up" aria-label="返回上一级" title="返回上一级" hidden><svg aria-hidden="true"><use href="#iconLeft"></use></svg></button>
                 <div class="ct-toolbar-title">
                     <nav class="ct-breadcrumb" aria-label="当前路径"></nav>
@@ -144,49 +144,41 @@ export class CardTreeView {
                     <span class="ct-context-count" role="status" aria-live="polite"></span>
                 </div>
                 <button type="button" class="ct-button ct-locate-current" aria-label="定位当前文档" title="定位当前文档"><svg aria-hidden="true"><use href="#iconFocus"></use></svg></button>
-                <button type="button" class="ct-button ct-density-toggle" aria-label="切换卡片密度" title="切换卡片密度" aria-pressed="false"><svg aria-hidden="true"><use href="#iconList"></use></svg></button>
+                <button type="button" class="ct-button ct-density-toggle" aria-label="切换卡片密度" title="切换卡片密度" aria-pressed="false">${menuIcon("sliders-horizontal-regular")}</button>
+                <button type="button" class="ct-button ct-lock-indicator" aria-label="取消锁定本层" title="已锁定本层，点击解除" hidden>${menuIcon("lock-simple-regular")}</button>
                 <button type="button" class="ct-button ct-search-toggle" aria-label="筛选本层笔记" title="筛选本层笔记" aria-expanded="false"><svg aria-hidden="true"><use href="#iconSearch"></use></svg></button>
                 <div class="ct-mobile-options">
-                    <button type="button" class="ct-button ct-more-toggle" aria-label="更多" title="更多" aria-expanded="false"><svg aria-hidden="true"><use href="#iconMore"></use></svg></button>
+                    <button type="button" class="ct-button ct-more-toggle" aria-label="更多" title="更多" aria-expanded="false">${menuIcon("dots-three-regular")}</button>
                     <div class="ct-mobile-options-panel" hidden>
-                        <div class="ct-sort">
-                            <div class="ct-mobile-option-heading">排序</div>
-                            <button type="button" class="ct-mobile-option ct-sort-trigger" aria-haspopup="listbox" aria-expanded="false">
-                                <span class="ct-sort-value"></span>
-                                <svg aria-hidden="true"><use href="#iconRight"></use></svg>
-                            </button>
-                            <div class="ct-mobile-option ct-grouping-sort" hidden>${menuIcon("clock-counter-clockwise")}最近更新</div>
-                            <div class="ct-sort-menu" role="listbox" aria-label="排序选项" hidden>
-                                <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="tree">${menuIcon(sortIcons.tree)}文档树顺序</button>
-                                <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="updated">${menuIcon(sortIcons.updated)}最近更新</button>
-                                <button type="button" class="ct-mobile-option ct-sort-option" role="option" tabindex="-1" data-sort="title">${menuIcon(sortIcons.title)}标题排序</button>
-                            </div>
-                        </div>
-                        <div class="ct-layout-options">
-                            <div class="ct-mobile-option-heading">视图</div>
-                            <button type="button" data-layout="grid" class="ct-mobile-option">${menuIcon("squares-four")}卡片网格</button>
-                            <button type="button" data-layout="list" class="ct-mobile-option" hidden>${menuIcon("rows")}单列卡片</button>
-                            <button type="button" data-layout="masonry" class="ct-mobile-option" hidden>${menuIcon("columns")}双列瀑布</button>
-                        </div>
-                        <label class="ct-grouping-options">
-                            <span class="ct-mobile-option-heading">分组</span>
-                            <select class="ct-mobile-option ct-grouping-select" aria-label="分组">
-                                ${Object.entries(CARD_GROUP_LABELS).map(([mode, label]) => `<option value="${mode}">${label}</option>`).join("")}
-                            </select>
-                        </label>
-                        <div class="ct-density-options">
-                            <div class="ct-mobile-option-heading">卡片密度</div>
-                            <div class="ct-density-segment" role="group" aria-label="卡片密度">
-                                <button type="button" class="ct-mobile-option" data-density="standard" aria-pressed="true">${menuIcon("cards-three")}标准</button>
-                                <button type="button" class="ct-mobile-option" data-density="compact" aria-pressed="false">${menuIcon("list-dashes")}紧凑</button>
-                            </div>
-                        </div>
-                        <button type="button" class="ct-mobile-option ct-locate-current-mobile">${menuIcon("crosshair")}定位当前文档</button>
-                        <button type="button" class="ct-mobile-option ct-create-document" hidden>${menuIcon("file-plus")}<span>新建文档</span></button>
+                        <button type="button" class="ct-mobile-option ct-open-current" hidden>${menuIcon("book-open-text-regular")}打开当前笔记</button>
+                        <button type="button" class="ct-mobile-option ct-create-document" hidden>${menuIcon("file-plus")}<span>新建文档</span><small></small></button>
                         <button type="button" class="ct-mobile-option ct-create-folder" hidden>${menuIcon("folder-plus")}新建文件夹文档</button>
-                        <button type="button" class="ct-mobile-option ct-open-current" hidden>${menuIcon("file-text")}打开当前笔记</button>
-                        <button type="button" class="ct-mobile-option ct-refresh">${menuIcon("arrows-clockwise")}刷新文档和摘要</button>
+                        <button type="button" class="ct-mobile-option ct-add-bookmark-document" hidden>${menuIcon("file-plus")}添加文档</button>
+                        <button type="button" class="ct-mobile-option ct-lock-toggle" hidden></button>
+                        <button type="button" class="ct-mobile-option ct-locate-current-mobile">${menuIcon("crosshair")}定位当前文档</button>
                         <button type="button" class="ct-mobile-option ct-expand-workspace">${menuIcon("arrow-square-out")}在工作台打开</button>
+                        <div class="ct-tree-options" hidden>
+                            <button type="button" class="ct-mobile-option ct-collapse-tree">${menuIcon("arrows-in-simple-regular")}折叠全部</button>
+                            <button type="button" class="ct-mobile-option ct-expand-sections">${menuIcon("arrows-out-simple-regular")}展开所有分区</button>
+                            <label>最近文档<select aria-label="最近文档" class="ct-recent-sort">
+                                ${Object.entries(RECENT_DOC_LABELS).map(([mode, label]) => `<option value="${mode}">${label}</option>`).join("")}
+                            </select></label>
+                        </div>
+                        <div class="ct-card-options">
+                            <label>视图<select aria-label="视图" class="ct-layout-select">
+                                <option value="grid">卡片网格</option><option value="list">单列卡片</option><option value="masonry">双列瀑布</option>
+                            </select></label>
+                            <label>密度<select aria-label="密度" class="ct-density-select">
+                                <option value="standard">标准</option><option value="compact">紧凑</option>
+                            </select></label>
+                            <label>排序<select aria-label="排序" class="ct-sort-select">
+                                <option value="tree">文档树顺序</option><option value="title">标题排序</option><option value="updated">最近更新</option>
+                            </select></label>
+                            <label>分组<select class="ct-grouping-select" aria-label="分组">
+                                ${Object.entries(CARD_GROUP_LABELS).map(([mode, label]) => `<option value="${mode}">${label}</option>`).join("")}
+                            </select></label>
+                        </div>
+                        <button type="button" class="ct-mobile-option ct-refresh">${menuIcon("arrows-clockwise")}刷新文档和摘要</button>
                     </div>
                 </div>
             </div>
@@ -278,17 +270,8 @@ export class CardTreeView {
         this.scrollbarCleanups = [this.scroller, this.treePane.querySelector(".ct-sidebar-scroll")].map(overlayScrollbar);
         this.breadcrumb = root.querySelector(".ct-breadcrumb");
         this.search = root.querySelector(".ct-search-input");
-        this.sort = root.querySelector(".ct-sort");
-        this.sortTrigger = this.sort.querySelector(".ct-sort-trigger");
-        this.sortValue = this.sort.querySelector(".ct-sort-value");
-        this.groupingSort = this.sort.querySelector(".ct-grouping-sort");
-        this.sortMenu = this.sort.querySelector(".ct-sort-menu");
-        this.sortOptions = Array.from(this.sortMenu.querySelectorAll("[data-sort]"));
-        this.sortMenu.id = `ct-sort-menu-${++nextSortMenuId}`;
-        this.sortTrigger.setAttribute("aria-controls", this.sortMenu.id);
         this.refresh = root.querySelector(".ct-refresh");
         this.expandWorkspace = root.querySelector(".ct-expand-workspace");
-        this.expandWorkspace.hidden = !this.dock;
         this.setupToolbar();
         this.contextMenu = root.querySelector(".ct-context-menu");
         this.bookmarkSubmenu = root.querySelector(".ct-bookmark-submenu");
@@ -340,7 +323,7 @@ export class CardTreeView {
             } else if (action.startsWith("bookmark-")) this.run(() => this.handleBookmarkAction(action, doc));
             else if ((action === "pin" || action === "unpin") && doc) this.actions.pin?.(doc, action === "pin");
             else if ((action === "create-child" || action === "create-folder") && doc) this.run(() => this.createChild(doc, trigger, action === "create-folder"));
-            else if (action === "open-folder-doc" && doc) this.actions.open(doc.id, this.dock && this.narrowView);
+            else if (action === "open-folder-doc" && doc) this.actions.open(doc.id, this.dock);
             else if (action === "rename" && doc) this.actions.rename?.(doc);
             else if (action === "delete" && doc) this.actions.delete?.(doc);
             else if ((action === "native-menu" || action === "notebook-document-menu") && doc) {
@@ -401,8 +384,6 @@ export class CardTreeView {
             if (!this.contextMenu.contains(event.target) && !this.bookmarkSubmenu.contains(event.target)) this.hideContextMenu();
             if (!this.mobileOptionsPanel.hidden && !this.mobileOptions.contains(event.target)) {
                 this.setMoreOpen(false);
-            } else if (!this.sortMenu.hidden && !this.sort.contains(event.target)) {
-                this.setSortOpen(false);
             }
         };
         this.onDocumentKeydown = event => {
@@ -413,8 +394,7 @@ export class CardTreeView {
                 }
                 this.hideContextMenu(this.contextMenu.contains(event.target));
                 if (!this.mobileOptionsPanel.hidden && this.mobileOptions.contains(event.target)) {
-                    if (!this.sortMenu.hidden) this.setSortOpen(false, true);
-                    else this.setMoreOpen(false, true);
+                    this.setMoreOpen(false, true);
                 } else if (event.target === this.search) this.showSearch(false, true);
             }
             if (event.key === "Escape" && !this.createDialog.hidden) this.closeCreateDialog(null);
@@ -451,15 +431,6 @@ export class CardTreeView {
         this.root.querySelector(".ct-collapse").addEventListener("click", () => {
             this.store.collapseTree();
         });
-        this.sortTrigger.addEventListener("click", () => this.setSortOpen(this.sortMenu.hidden, true));
-        this.sortOptions.forEach(option => option.addEventListener("click", () => {
-            if (option.dataset.sort !== this.store.sort) this.store.setSort(option.dataset.sort);
-            this.setSortOpen(false, true);
-        }));
-        this.sort.addEventListener("keydown", event => this.handleSortKey(event));
-        this.sort.addEventListener("focusout", event => {
-            if (!this.sortMenu.hidden && !this.sort.contains(event.relatedTarget)) this.setSortOpen(false);
-        });
         this.search.addEventListener("input", () => this.updateFilter());
         this.unsubscribe = store.subscribe(change => {
             if (change.navigationPending) {
@@ -467,11 +438,13 @@ export class CardTreeView {
                 return;
             }
             const active = document.activeElement;
+            const localFocus = this.root.contains(active);
             const focusMobileTitle = change.selection && this.narrowView &&
                 (active === this.up || active?.closest(".ct-main, .ct-tree-pane")?.closest(".ct-workspace") === this.root);
             if (change.settings) {
                 this.applyAppearance();
                 this.syncDensityControls();
+                this.layoutMasonryCards();
                 return;
             }
             if (change.bookmarkColor) {
@@ -504,6 +477,7 @@ export class CardTreeView {
                 this.updateCardLayout();
                 return;
             }
+            const position = change.selection && this.transitionPosition(this.renderedSelection, this.store.selection, change.returning);
             if (change.selection) this.clearBookmarkGroup();
             if (change.bookmarkTree) return this.renderBookmarkTree();
             if (change.bookmarks) this.renderBookmarkTree();
@@ -515,6 +489,7 @@ export class CardTreeView {
                 if (change.treeSections) this.syncTreeSections();
                 if (change.tree) {
                     this.renderTree();
+                    if (change.reveal && this.treeVisible) this.revealTreeRow();
                     if (change.pinsChanged) this.renderRecentDocs();
                     if (change.pinsChanged && this.cardGrouping === "pinned") this.renderCards();
                     else this.renderStatus();
@@ -528,15 +503,15 @@ export class CardTreeView {
                 const next = this.store.selection;
                 const fromTree = this.narrowView && this.treeVisible;
                 if (change.selection) {
-                    this.query = "";
-                    this.search.value = "";
-                    this.showSearch(false);
-                    this.limit = CARD_PAGE_SIZE;
+                    this.query = this.search.value = position?.query || "";
+                    this.showSearch(Boolean(position?.search));
+                    this.limit = position?.limit || CARD_PAGE_SIZE;
                 }
                 this.render();
                 if (change.selection && next) {
                     if (fromTree) this.setTreeVisible(false);
-                    this.scroller.scrollTop = 0;
+                    this.scroller.scrollTop = position?.top || 0;
+                    if (this.treeVisible) this.revealTreeRow();
                     if (fromTree) this.animateNavigation(this.main, 1, 64);
                     else if (previous && (previous.path !== next.path || previous.notebookId !== next.notebookId)) {
                         const returning = previous.notebookId === next.notebookId &&
@@ -544,7 +519,11 @@ export class CardTreeView {
                         this.animateNavigation(this.grid, returning ? -1 : 1, 32);
                     }
                 }
-                if (focusMobileTitle) this.mobileTitle.focus({preventScroll: true});
+                if (position) this.restorePosition(position, localFocus);
+                else if (focusMobileTitle) this.mobileTitle.focus({preventScroll: true});
+                else if (change.selection && localFocus && !this.narrowView && !active.isConnected) {
+                    this.breadcrumb.querySelector(".ct-crumb-current")?.focus({preventScroll: true});
+                }
             }
         });
         this.updateLayout(root.getBoundingClientRect().width, true);
@@ -552,6 +531,7 @@ export class CardTreeView {
         this.layoutObserver.observe(root);
         this.render();
         this.renderRecentDocs();
+        if (this.treeVisible) this.revealTreeRow();
     }
 
     updateLayout(width, initial = false) {
@@ -618,7 +598,34 @@ export class CardTreeView {
         this.mobileOptionsPanel = toolbar.querySelector(".ct-mobile-options-panel");
         this.moreToggle = toolbar.querySelector(".ct-more-toggle");
         this.densityToggle = toolbar.querySelector(".ct-density-toggle");
-        this.densityChoices = Array.from(toolbar.querySelectorAll("[data-density]"));
+        this.densitySelect = toolbar.querySelector(".ct-density-select");
+        this.sortSelect = toolbar.querySelector(".ct-sort-select");
+        this.recentSortSelect = toolbar.querySelector(".ct-recent-sort");
+        this.layoutSelect = toolbar.querySelector(".ct-layout-select");
+        this.densitySelect.addEventListener("change", () => this.store.setCardDensity(this.densitySelect.value));
+        this.layoutSelect.addEventListener("change", () => this.store.setCardLayout(this.layoutSelect.value, this.narrowView));
+        this.sortSelect.addEventListener("change", () => this.store.setSort(this.sortSelect.value));
+        this.recentSortSelect.addEventListener("change", () => this.run(() => this.store.setRecentSort(this.recentSortSelect.value)));
+        this.lockIndicator = toolbar.querySelector(".ct-lock-indicator");
+        this.lockToggle = toolbar.querySelector(".ct-lock-toggle");
+        this.lockIndicator.addEventListener("click", () => this.toggleFollowLock());
+        const command = (selector, action) => toolbar.querySelector(selector).addEventListener("click", () => {
+            this.setMoreOpen(false, true);
+            this.run(action);
+        });
+        command(".ct-lock-toggle", () => this.toggleFollowLock());
+        command(".ct-collapse-tree", () => this.store.collapseTree());
+        command(".ct-expand-sections", () => this.store.expandTreeSections());
+        command(".ct-add-bookmark-document", () => this.searchBookmarkDocument(this.bookmarkGroupId));
+        this.mobileTitle.addEventListener("click", () => {
+            if (this.mobileTitle.hasAttribute("role")) this.actions.open(this.store.selection.id, this.dock);
+        });
+        this.mobileTitle.addEventListener("keydown", event => {
+            if (this.mobileTitle.hasAttribute("role") && ["Enter", " "].includes(event.key)) {
+                event.preventDefault();
+                this.mobileTitle.click();
+            }
+        });
         this.locateMobile = toolbar.querySelector(".ct-locate-current-mobile");
         this.moreToggle.addEventListener("click", () => this.setMoreOpen(this.mobileOptionsPanel.hidden));
         this.openCurrent = toolbar.querySelector(".ct-open-current");
@@ -630,14 +637,8 @@ export class CardTreeView {
                 this.run(() => this.createChild(this.store.selection, this.moreToggle, folder));
             });
         }
-        this.layoutOptions = toolbar.querySelector(".ct-layout-options");
-        this.layoutChoices = this.layoutOptions.querySelectorAll("[data-layout]");
         this.groupingSelect = toolbar.querySelector(".ct-grouping-select");
-        this.groupingSelect.addEventListener("change", () => {
-            this.store.setCardGrouping(this.groupingSelect.value, this.narrowView);
-            if (this.narrowView && this.treeVisible) this.setTreeVisible(false);
-            this.setMoreOpen(false, true);
-        });
+        this.groupingSelect.addEventListener("change", () => this.store.setCardGrouping(this.groupingSelect.value, this.narrowView));
         if (this.actions.settings) {
             const settings = button("插件设置", "ct-mobile-option");
             settings.insertAdjacentHTML("afterbegin", menuIcon("gear"));
@@ -651,10 +652,6 @@ export class CardTreeView {
         this.densityToggle.addEventListener("click", () => {
             this.store.setCardDensity(this.store.cardDensity === "compact" ? "standard" : "compact");
         });
-        this.densityChoices.forEach(choice => choice.addEventListener("click", () => {
-            this.store.setCardDensity(choice.dataset.density);
-            this.setMoreOpen(false, true);
-        }));
         if (this.actions.locate) {
             const locate = () => this.run(() => this.actions.locate());
             toolbar.querySelector(".ct-locate-current").addEventListener("click", locate);
@@ -670,13 +667,8 @@ export class CardTreeView {
         this.openCurrent.addEventListener("click", () => {
             this.setMoreOpen(false, true);
             const id = this.store.selection?.id;
-            if (id) this.actions.open(id, this.dock && this.narrowView);
+            if (id) this.actions.open(id, this.dock);
         });
-        this.layoutChoices.forEach(choice => choice.addEventListener("click", () => {
-            this.store.setCardLayout(choice.dataset.layout, this.narrowView);
-            if (this.narrowView && this.treeVisible) this.setTreeVisible(false);
-            this.setMoreOpen(false, true);
-        }));
         this.syncDensityControls();
     }
 
@@ -686,9 +678,36 @@ export class CardTreeView {
         this.densityToggle.setAttribute("aria-pressed", String(compact));
         this.densityToggle.setAttribute("aria-label", label);
         this.densityToggle.title = label;
-        this.densityChoices.forEach(choice => {
-            choice.setAttribute("aria-pressed", String(choice.dataset.density === this.store.cardDensity));
-        });
+        this.densitySelect.value = this.store.cardDensity;
+    }
+
+    toggleFollowLock() {
+        if (!this.dock) return;
+        this.followLocked = !this.followLocked;
+        this.lockIndicator.hidden = !this.followLocked;
+        this.actions.notice?.(this.followLocked ? "已暂停跟随思源文档树，仍可手动切换层级" : "已恢复跟随思源文档树");
+    }
+
+    syncMoreActions() {
+        const inTree = this.narrowView && this.treeVisible;
+        const selection = this.store.selection;
+        const group = this.bookmarkGroupId;
+        const panel = this.mobileOptionsPanel;
+        panel.querySelector(".ct-tree-options").hidden = !inTree;
+        panel.querySelector(".ct-card-options").hidden = inTree;
+        panel.querySelector(".ct-add-bookmark-document").hidden = inTree || !group;
+        this.locateMobile.hidden = !this.narrowView || !this.actions.locate;
+        this.expandWorkspace.hidden = inTree || !this.dock;
+        this.lockToggle.hidden = inTree || !this.dock;
+        if (!this.lockToggle.hidden) {
+            this.lockToggle.innerHTML = this.followLocked ? menuIcon("lock-simple-open-regular") + "取消锁定本层"
+                : menuIcon("lock-simple-regular") + "锁定当前层级";
+        }
+        this.openCurrent.hidden = inTree || Boolean(group) || !selection?.id;
+        this.createDocument.hidden = inTree || Boolean(group) || !selection || Boolean(window.siyuan?.config?.readonly);
+        this.createFolder.hidden = this.createDocument.hidden || selection?.path !== "/";
+        this.createDocument.querySelector("span").textContent = selection?.id ? "新建子文档" : "新建文档";
+        this.createDocument.querySelector("small").textContent = selection?.title || "";
     }
 
     updateFilter() {
@@ -714,34 +733,11 @@ export class CardTreeView {
         }
     }
 
-    setSortOpen(open, restoreFocus = false) {
-        this.sortMenu.hidden = !open;
-        this.sortTrigger.setAttribute("aria-expanded", String(open));
-        if (open) this.sortOptions.find(option => option.dataset.sort === this.store.sort)?.focus();
-        else if (restoreFocus) this.sortTrigger.focus();
-    }
-
-    handleSortKey(event) {
-        const {key} = event;
-        if (!["ArrowDown", "ArrowUp", "Home", "End"].includes(key)) return;
-        const index = this.sortOptions.indexOf(event.target);
-        if (index === -1) {
-            if (key === "ArrowDown" || key === "ArrowUp") {
-                event.preventDefault();
-                this.setSortOpen(true);
-            }
-            return;
-        }
-        event.preventDefault();
-        const last = this.sortOptions.length - 1;
-        if (key === "Home") this.sortOptions[0].focus();
-        else if (key === "End") this.sortOptions[last].focus();
-        else if (key === "ArrowDown") this.sortOptions[Math.min(last, index + 1)].focus();
-        else this.sortOptions[Math.max(0, index - 1)].focus();
-    }
-
     setMoreOpen(open, restoreFocus = false) {
-        if (!open) this.setSortOpen(false);
+        if (open) {
+            this.syncMoreActions();
+            this.mobileOptionsPanel.scrollTop = 0;
+        }
         this.mobileOptionsPanel.hidden = !open;
         this.moreToggle.setAttribute("aria-expanded", String(open));
         if (restoreFocus) this.moreToggle.focus();
@@ -759,17 +755,13 @@ export class CardTreeView {
         const dateGrouping = isDateGrouping(this.cardGrouping);
         this.root.toggleAttribute("data-compact-cards", this.compactLayout || layout === "list" || layout === "masonry");
         this.root.dataset.grouping = this.groupingSelect.value = this.cardGrouping;
-        this.layoutOptions.hidden = false;
         if (layout === "grid") delete this.root.dataset.layout;
         else this.root.dataset.layout = layout;
-        for (const choice of this.layoutChoices) {
-            const mode = choice.dataset.layout;
-            choice.hidden = mode === "masonry" ? !this.narrowView : mode === "grid" && this.narrowView;
-            choice.setAttribute("aria-pressed", String(mode === layout));
+        for (const option of this.layoutSelect.options) {
+            option.disabled = option.hidden = option.value === "masonry" ? !this.narrowView : option.value === "grid" && this.narrowView;
         }
-        this.sortTrigger.hidden = dateGrouping;
-        this.groupingSort.hidden = !dateGrouping;
-        if (dateGrouping) this.setSortOpen(false);
+        this.layoutSelect.value = layout;
+        this.sortSelect.parentElement.hidden = dateGrouping;
         if (layout !== "masonry") {
             this.masonryObserver?.disconnect();
             return;
@@ -815,6 +807,48 @@ export class CardTreeView {
         ], {duration: 220, easing: "cubic-bezier(.25, 1, .5, 1)"});
     }
 
+    // Positions belong to the individual view, not the shared selection. Keep only ancestors.
+    transitionPosition(previous, next, returning) {
+        if (this.bookmarkGroupId || !previous || !next || previous.notebookId !== next.notebookId) {
+            this.returnPositions.clear();
+            return;
+        }
+        const position = returning && this.returnPositions.get(next.path);
+        const ancestors = new Set();
+        for (let path = next.path; path !== "/";) {
+            path = parentPath(path);
+            ancestors.add(path);
+        }
+        for (const key of this.returnPositions.keys()) {
+            if (!ancestors.has(key)) this.returnPositions.delete(key);
+        }
+        if (ancestors.has(previous.path)) {
+            const top = this.scroller.getBoundingClientRect().top;
+            const anchor = [...this.cardNodes.values()].find(({doc}) => doc.id === next.id)?.article;
+            this.returnPositions.set(previous.path, {
+                query: this.query, search: !this.search.parentElement.hidden, limit: this.limit,
+                top: this.scroller.scrollTop, id: next.id,
+                offset: anchor ? anchor.getBoundingClientRect().top - top : null,
+            });
+        }
+        return position;
+    }
+
+    restorePosition(position, localFocus) {
+        const anchor = [...this.cardNodes.values()].find(({doc}) => doc.id === position.id)?.article;
+        if (!anchor) return;
+        this.layoutMasonryCards();
+        if (position.offset !== null && anchor.offsetHeight) {
+            this.scroller.scrollTop += anchor.getBoundingClientRect().top - this.scroller.getBoundingClientRect().top - position.offset;
+        }
+        anchor.classList.add("ct-card--target");
+        window.setTimeout(() => anchor.classList.remove("ct-card--target"), 1300);
+        if (localFocus) {
+            const control = anchor.querySelector(".ct-card-children") || anchor.querySelector(".ct-card-main");
+            control?.focus({preventScroll: true});
+        }
+    }
+
     goBack() {
         const group = this.store.bookmarkGroup(this.bookmarkGroupId);
         if (group?.parentId) return this.selectBookmarkGroup(group.parentId);
@@ -836,9 +870,12 @@ export class CardTreeView {
         const toggle = this.root.querySelector(".ct-tree-toggle");
         toggle.setAttribute("aria-expanded", String(this.treeVisible));
         this.treePane.hidden = !this.treeVisible;
+        if (this.treeVisible) this.revealTreeRow();
         const label = this.narrowView ? (this.treeVisible ? "返回卡片" : "打开文档树") : "切换文档树";
         toggle.setAttribute("aria-label", label);
         toggle.title = label;
+        toggle.innerHTML = menuIcon(this.narrowView && this.treeVisible ? "arrow-left-regular" : "tree-view-regular");
+        this.syncMoreActions();
         this.setMoreOpen(false);
         this.searchToggle.hidden = this.compactLayout && this.treeVisible;
         if (this.narrowView) this.renderMobileContext();
@@ -1062,7 +1099,7 @@ export class CardTreeView {
             if (this.destroyed) return;
             const current = this.store.selection;
             if (current?.notebookId !== doc.notebookId || current?.path !== doc.path) await this.selectDoc(doc);
-            if (created?.id && !folder) this.actions.open(created.id, this.dock && this.narrowView);
+            if (created?.id && !folder) this.actions.open(created.id, this.dock);
         } finally {
             this.creatingDocument = false;
         }
@@ -1364,8 +1401,9 @@ export class CardTreeView {
         }
         this.bookmarkController?.abort();
         this.bookmarkGroupId = id;
+        this.returnPositions.clear();
         this.bookmarkDocs = docs;
-        this.renderBookmarkTree();
+        this.renderTree();
         this.applyCardLayout();
         this.query = this.search.value = "";
         this.limit = CARD_PAGE_SIZE;
@@ -1480,6 +1518,20 @@ export class CardTreeView {
         }
     }
 
+    revealTreeRow() {
+        // At the notebook root, leave the recent list and the user's scroll position in view.
+        if (!this.bookmarkGroupId && !this.store.selection?.id) return;
+        const row = this.bookmarkGroupId ? this.bookmarkTree.querySelector('[aria-current="page"]')
+            : this.tree.querySelector('[aria-selected="true"]');
+        if (!row?.offsetHeight) return;
+        const scroller = this.treePane.querySelector(".ct-sidebar-scroll");
+        const bounds = scroller.getBoundingClientRect();
+        const rect = row.getBoundingClientRect();
+        if (rect.top < bounds.top || rect.bottom > bounds.bottom - 28) {
+            scroller.scrollTop += rect.top - bounds.top - scroller.clientHeight * .28;
+        }
+    }
+
     syncTreeSections() {
         for (const [name, section] of Object.entries(this.treeSections)) {
             const toggle = section.querySelector(".ct-tree-section-toggle");
@@ -1518,6 +1570,7 @@ export class CardTreeView {
         this.recent.hidden = docs.length === 0;
         const title = RECENT_DOC_LABELS[this.store.recentSort];
         this.recentTitle.textContent = title;
+        this.recentSortSelect.value = this.store.recentSort;
         this.recentList.setAttribute("aria-label", title);
         const activeId = this.recentList.contains(document.activeElement) && document.activeElement.dataset.recentId;
         let nextFocus;
@@ -1533,7 +1586,7 @@ export class CardTreeView {
             open.replaceChildren(documentIcon(doc), element("span", "ct-tree-text", title));
             if (this.pinnedDocIds.has(doc.rootID)) open.append(pinIndicator());
             open.append(openIndicator());
-            open.addEventListener("click", () => this.actions.open(doc.rootID));
+            open.addEventListener("click", () => this.actions.open(doc.rootID, this.dock));
             const menu = button("最近文档菜单：" + title, "ct-button ct-tree-menu", "iconMore");
             menu.dataset.recentId = doc.rootID;
             menu.setAttribute("aria-haspopup", "menu");
@@ -1592,14 +1645,14 @@ export class CardTreeView {
         li.append(row);
         if (doc.unavailable) return li;
         row.addEventListener("click", () => pinnedRoot
-            ? this.actions.open(doc.id)
+            ? this.actions.open(doc.id, this.dock)
             : this.run(() => this.selectTreeDoc(doc)));
-        if (!pinnedRoot) row.addEventListener("dblclick", () => { if (doc.id) this.actions.open(doc.id); });
+        if (!pinnedRoot) row.addEventListener("dblclick", () => { if (doc.id) this.actions.open(doc.id, this.dock); });
         row.addEventListener("keydown", event => {
             if (event.target !== row) return;
             if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                if (pinnedRoot) this.actions.open(doc.id);
+                if (pinnedRoot) this.actions.open(doc.id, this.dock);
                 else this.run(() => this.selectTreeDoc(doc));
             } else if (event.key === "ArrowRight" && hasChildren && !expanded) {
                 event.preventDefault();
@@ -1635,7 +1688,7 @@ export class CardTreeView {
         if (notebook) {
             const notebookSelection = this.store.notebookSelection(notebook);
             this.setContextTitle(notebookButton, notebook.name, notebookSelection);
-            notebookButton.addEventListener("click", () => this.store.select(notebookSelection));
+            notebookButton.addEventListener("click", () => this.store.select(notebookSelection, {returning: true}));
         } else notebookButton.disabled = true;
         let current = notebookButton;
         let ancestors;
@@ -1647,7 +1700,7 @@ export class CardTreeView {
                 const path = "/" + parts.slice(0, i + 1).join("/").replace(/\.sy$/, "") + ".sy";
                 const doc = this.store.documents.get(documentKey(selection.notebookId, path));
                 const crumb = button(doc?.title || "父文档", "ct-crumb");
-                if (doc) crumb.addEventListener("click", () => this.selectDoc(doc));
+                if (doc) crumb.addEventListener("click", () => this.store.select(this.store.documentSelection(doc), {returning: true}));
                 else crumb.disabled = true;
                 const separator = element("span", "ct-crumb-separator", "/");
                 separator.setAttribute("aria-hidden", "true");
@@ -1659,7 +1712,7 @@ export class CardTreeView {
             this.setContextTitle(current, selection.title, selection);
             current.title = `打开笔记：${selection.title}`;
             current.setAttribute("aria-label", current.title);
-            current.addEventListener("click", () => this.actions.open(selection.id));
+            current.addEventListener("click", () => this.actions.open(selection.id, this.dock));
             this.breadcrumb.append(ancestors, separator);
         }
         current.classList.add("ct-crumb-current");
@@ -1680,19 +1733,9 @@ export class CardTreeView {
                 this.breadcrumb.append(element("span", "ct-crumb-separator", "/"), crumb);
             }
         }
-        for (const option of this.sortOptions) {
-            const selected = option.dataset.sort === this.store.sort;
-            option.setAttribute("aria-selected", String(selected));
-            if (selected) {
-                this.sortValue.replaceChildren(option.firstElementChild.cloneNode(true), element("span", "", option.textContent));
-                this.sortTrigger.setAttribute("aria-label", `排序：${option.textContent}`);
-            }
-        }
+        this.sortSelect.value = this.store.sort;
         this.refresh.disabled = this.store.loading;
-        this.openCurrent.hidden = Boolean(group) || !selection?.id;
-        this.createDocument.hidden = Boolean(group) || !selection || Boolean(window.siyuan?.config?.readonly);
-        this.createFolder.hidden = this.createDocument.hidden || selection?.path !== "/";
-        this.createDocument.querySelector("span").textContent = selection?.id ? "新建子文档" : "新建文档";
+        this.syncMoreActions();
         if (this.narrowView) this.renderMobileContext();
     }
 
@@ -1719,7 +1762,17 @@ export class CardTreeView {
         this.mobileParent.textContent = parent || "";
         this.mobileParent.title = parent || "";
         this.mobileParent.hidden = this.treeVisible || !parent;
-        this.up.hidden = this.treeVisible;
+        const canOpen = !this.treeVisible && !group && selection?.id;
+        if (canOpen) {
+            this.mobileTitle.setAttribute("role", "button");
+            this.mobileTitle.setAttribute("aria-label", "打开笔记：" + title);
+            this.mobileTitle.title = "打开正文 · " + this.store.hPathFromDocuments(selection);
+        } else {
+            this.mobileTitle.removeAttribute("role");
+            this.mobileTitle.removeAttribute("aria-label");
+        }
+        this.mobileTitle.tabIndex = canOpen ? 0 : -1;
+        this.up.hidden = this.treeVisible || (!group && !selection?.id);
         this.up.title = (group ? group.parentId : selection?.id) ? "返回上一级" : "返回文档树";
         this.up.setAttribute("aria-label", this.up.title);
     }
@@ -1924,6 +1977,29 @@ export class CardTreeView {
     empty(headline, detail) {
         const node = element("div", "ct-empty");
         node.append(icon("iconFileText"), element("h3", "", headline), element("p", "", detail));
+        const action = (label, iconName, handler) => {
+            const control = button(label, "ct-empty-action");
+            control.insertAdjacentHTML("afterbegin", menuIcon(iconName));
+            control.addEventListener("click", () => this.run(handler));
+            node.append(control);
+        };
+        if (this.store.error && !this.bookmarkGroupId) return node;
+        if (this.query) {
+            action("清除筛选", "arrow-left-regular", () => {
+                this.search.value = "";
+                this.updateFilter();
+                this.search.focus();
+            });
+        } else if (this.bookmarkGroupId) {
+            action("添加文档", "file-plus", () => this.searchBookmarkDocument(this.bookmarkGroupId));
+            if (this.actions.currentDocumentId) action("添加当前文档", "bookmark-simple", () => {
+                const id = this.actions.currentDocumentId();
+                if (id) this.addToBookmarkGroup(this.bookmarkGroupId, [id]);
+                else this.actions.notice?.("请先打开一篇文档");
+            });
+        } else if (this.store.selection && !window.siyuan?.config?.readonly) {
+            action("新建文档", "file-plus", () => this.createChild(this.store.selection, this.moreToggle));
+        }
         return node;
     }
 
@@ -1968,8 +2044,8 @@ export class CardTreeView {
         main.addEventListener("click", () => {
             if (doc.bookmarkGroup) this.run(() => this.selectBookmarkGroup(doc.id));
             else if (doc.folder) this.run(() => this.selectDoc(doc));
-            else if (doc.bookmarkBlock) this.run(() => this.actions.openBlock(doc.id, this.dock && this.narrowView));
-            else this.actions.open(doc.id, this.dock && this.narrowView);
+            else if (doc.bookmarkBlock) this.run(() => this.actions.openBlock(doc.id, this.dock));
+            else this.actions.open(doc.id, this.dock);
         });
         const footer = element("footer", "ct-card-footer");
         const date = element("time", "ct-card-date");
@@ -1977,16 +2053,15 @@ export class CardTreeView {
         if (updateTime !== null) {
             const value = new Date(updateTime);
             date.dateTime = value.toISOString();
-            const day = value.getFullYear() === new Date().getFullYear()
-                ? value.toLocaleDateString("zh-CN", {month: "short", day: "numeric"})
-                : `${value.getFullYear()}/${value.getMonth() + 1}/${value.getDate()}`;
-            const hour = String(value.getHours()).padStart(2, "0");
-            const minute = String(value.getMinutes()).padStart(2, "0");
-            date.append(
-                element("span", "ct-card-date-label", day),
-                element("span", "ct-card-clock", ` ${hour}:${minute}`),
-            );
+            const today = new Date();
+            const yesterday = new Date(today);
+            yesterday.setDate(today.getDate() - 1);
+            const clock = [value.getHours(), value.getMinutes()].map(n => String(n).padStart(2, "0")).join(":");
+            const year = value.getFullYear() === today.getFullYear() ? "" : String(value.getFullYear()).slice(-2) + "/";
+            date.textContent = value.toDateString() === today.toDateString() || this.cardGrouping === "day" ? clock
+                : value.toDateString() === yesterday.toDateString() ? "昨天" : year + (value.getMonth() + 1) + "/" + value.getDate();
             date.title = "更新于 " + value.toLocaleString("zh-CN");
+            date.setAttribute("aria-label", date.title);
         }
         const bookmarkType = doc.bookmarkGroup ? "书签组" : doc.bookmarkBlock ? "块书签" : "";
         footer.append(bookmarkType ? element("span", "ct-card-date", bookmarkType) : date);
@@ -2001,9 +2076,12 @@ export class CardTreeView {
         const bookmarkMeta = doc.bookmarkReference ? element("span", "ct-card-bookmark-meta") : null;
         if (!doc.folder && doc.subFileCount > 0) {
             const children = button(`${doc.subFileCount} 篇子笔记`, "ct-card-children");
-            const label = element("span", "", `${doc.subFileCount} 篇`);
-            label.append(element("span", "ct-card-children-suffix", "子笔记"));
-            children.replaceChildren(label, icon("iconRight"));
+            children.title = `浏览 ${doc.subFileCount} 篇子笔记`;
+            const label = element("span", "", String(doc.subFileCount));
+            label.append(element("span", "ct-card-children-suffix", " 篇子笔记"));
+            children.innerHTML = menuIcon("tree-structure-regular");
+            children.append(label);
+            children.insertAdjacentHTML("beforeend", menuIcon("caret-right-regular"));
             children.addEventListener("click", () => this.run(() => this.selectDoc(doc)));
             (bookmarkMeta || footer).append(children);
         }

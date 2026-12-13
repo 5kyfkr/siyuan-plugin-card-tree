@@ -63,7 +63,7 @@ export default class CardTreePlugin extends Plugin {
         });
         const heightRange = `范围 ${MIN_CARD_HEIGHT}–${MAX_CARD_HEIGHT} px。`;
         for (const [key, title, description] of [
-            ["cardHeight", "卡片固定高度", "桌面工作台和宽停靠面板的卡片使用固定高度。"],
+            ["cardHeight", "卡片高度上限", "适用于桌面工作台和宽停靠面板。网格中每行按内容调整高度，超出上限的摘要会截短。"],
             ["compactCardHeight", "窄屏卡片高度上限", "适用于手机和窄停靠面板。卡片随内容调整，超出高度的摘要会截短。"],
         ]) {
             this.setting.addItem({
@@ -207,7 +207,8 @@ export default class CardTreePlugin extends Plugin {
         this.onNativeClick = event => {
             if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !this.views.size) return;
             const selection = nativeTreeSelection(event.target);
-            if (selection) this.store.select(selection);
+            // Dock and workspace share one selection. Only pause native tree clicks.
+            if (selection && ![...this.views.values()].some(view => view.followLocked)) this.store.select(selection);
         };
         this.onWS = event => {
             if (this.disposed) return;

@@ -43,11 +43,17 @@ function doc(id, path, title, subFileCount = 0) {
     return {id, path, title, subFileCount, notebookId: "box", mtime: 1};
 }
 
-function chooseGrouping(root, mode) {
-    root.querySelector(".ct-more-toggle").click();
-    const select = root.querySelector(".ct-grouping-select");
-    select.value = mode;
+function choose(root, name, value) {
+    const select = root.querySelector(`.ct-${name}-select`);
+    assert.ok(!select.closest("[hidden]"), name + " must be visible");
+    select.value = value;
     select.dispatchEvent(new window.Event("change", {bubbles: true}));
+}
+
+function chooseGrouping(root, mode) {
+    if (root.querySelector(".ct-mobile-options-panel").hidden) root.querySelector(".ct-more-toggle").click();
+    choose(root, "grouping", mode);
+    root.querySelector(".ct-more-toggle").click();
 }
 
 test("tree nodes show notebook and document icons, with a fallback for invalid or missing images", async t => {
@@ -211,7 +217,7 @@ test("tree row click suppresses stale hover until the pointer moves", async t =>
 
 test("sidebar sections save their collapse states independently", async t => {
     const parent = doc("parent", "/parent.sy", "Parent");
-    const {store, root} = mount(t, {"/": [parent]});
+    const {store, root} = mount(t, {"/": [parent]}, "tab", {treeSections: {pinned: true, bookmarks: true}});
     let settings;
     store.persist = value => { settings = value; };
     store.api.pinnedDocs = async () => [parent];
@@ -497,16 +503,16 @@ test("compact locating stays in the More menu on mobile", async t => {
     mobile.view.layoutObserver.callback([{contentRect: {width: 320}}]);
     assert.equal(mobile.root.querySelector(".ct-locate-current").hidden, true);
     mobile.root.querySelector(".ct-more-toggle").click();
-    mobile.root.querySelector('[data-density="compact"]').click();
+    choose(mobile.root, "density", "compact");
     assert.equal(mobile.store.cardDensity, "compact");
-    mobile.root.querySelector(".ct-more-toggle").click();
     mobile.root.querySelector(".ct-locate-current-mobile").click();
     assert.deepEqual(located, [true]);
 });
 
-test("card modification dates show padded local hours and minutes", async t => {
+test("card modification dates show a compact date and keep the full time accessible", async t => {
     const year = new Date().getFullYear();
-    const sameYear = new Date(year, 10, 21, 0, 5, 48);
+    const sameYear = new Date();
+    sameYear.setHours(0, 5, 48, 0);
     const previousYear = new Date(year - 1, 10, 21, 17, 9, 12);
     const entries = [
         {...doc("current", "/current.sy", "Current"), mtime: sameYear.getTime() / 1000},
@@ -517,8 +523,9 @@ test("card modification dates show padded local hours and minutes", async t => {
     await store.start();
 
     const date = id => root.querySelector(`.ct-card[data-doc-id="${id}"] time`);
-    assert.equal(date("current").textContent, sameYear.toLocaleDateString("zh-CN", {month: "short", day: "numeric"}) + " 00:05");
-    assert.equal(date("old").textContent, `${year - 1}/11/21 17:09`);
+    assert.equal(date("current").textContent, "00:05");
+    assert.equal(date("old").textContent, `${String(year - 1).slice(-2)}/11/21`);
+    assert.match(date("old").getAttribute("aria-label"), /17:09/);
     assert.equal(date("old").dateTime, previousYear.toISOString());
     assert.equal(date("missing").textContent, "");
 });
@@ -548,19 +555,18 @@ test("the desktop timeline groups cards by the local update day and preserves th
     assert.match(groups[0].querySelector(".ct-card-group-label").textContent, /^1月1日/);
     assert.match(groups[1].querySelector(".ct-card-group-label").textContent, new RegExp(`^${year - 1}年12月31日`));
     assert.equal(groups[2].querySelector(".ct-card-group-label").textContent, "日期未知");
-    assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
-    assert.equal(root.querySelector(".ct-grouping-sort").textContent, "最近更新");
+    assert.equal(root.querySelector(".ct-sort-select").parentElement.hidden, true);
+    assert.equal(root.querySelector(".ct-sort-select").value, "title");
     assert.equal(root.dataset.layout, undefined);
     root.querySelector(".ct-more-toggle").click();
-    const gridView = root.querySelector('[data-layout="grid"]');
-    const singleView = root.querySelector('[data-layout="list"]');
+    const gridView = root.querySelector('.ct-layout-select option[value="grid"]');
+    const singleView = root.querySelector('.ct-layout-select option[value="list"]');
     assert.equal(gridView.hidden, false);
     assert.equal(singleView.hidden, false);
-    singleView.click();
+    choose(root, "layout", "list");
     assert.equal(root.dataset.layout, "list");
     assert.equal(root.querySelectorAll(".ct-card-group").length, 3);
-    root.querySelector(".ct-more-toggle").click();
-    gridView.click();
+    choose(root, "layout", "grid");
     assert.equal(root.dataset.layout, undefined);
     assert.equal(root.querySelectorAll(".ct-card-group").length, 3);
     assert.equal(store.settings().wideCardGrouping, "day");
@@ -569,7 +575,7 @@ test("the desktop timeline groups cards by the local update day and preserves th
 
     chooseGrouping(root, "none");
     assert.equal(root.querySelector(".ct-card-group"), null);
-    assert.equal(root.querySelector(".ct-sort-trigger").hidden, false);
+    assert.equal(root.querySelector(".ct-sort-select").parentElement.hidden, false);
     assert.deepEqual(ids(), ["older", "second", "later", "invalid"]);
     assert.equal(filter.value, "笔记");
     assert.equal(store.selection.path, "/");
@@ -846,30 +852,18 @@ test("mobile view switches preserve the card nodes, local filter and current bra
     input.value = "星图";
     input.dispatchEvent(new window.Event("input"));
     const moreToggle = root.querySelector(".ct-more-toggle");
-    const sort = root.querySelector(".ct-sort");
-    const sortTrigger = sort.querySelector(".ct-sort-trigger");
-    const sortMenu = sort.querySelector("[role=listbox]");
-    const updated = sort.querySelector('[data-sort="updated"]');
     moreToggle.click();
-    sortTrigger.click();
-    assert.equal(sortMenu.hidden, false);
-    assert.equal(document.activeElement.dataset.sort, "tree");
-    document.activeElement.dispatchEvent(new window.KeyboardEvent("keydown", {key: "ArrowDown", bubbles: true}));
-    assert.equal(document.activeElement, updated);
-    updated.click();
+    const sort = root.querySelector(".ct-sort-select");
+    assert.equal(sort.value, "tree");
+    choose(root, "sort", "updated");
     assert.equal(store.settings().sort, "updated");
-    assert.equal(updated.getAttribute("aria-selected"), "true");
-    assert.equal(sortTrigger.textContent.trim(), "最近更新");
-    assert.equal(sortMenu.hidden, true);
-    assert.equal(document.activeElement, sortTrigger);
+    assert.equal(sort.selectedOptions[0].textContent, "最近更新");
     assert.equal(moreToggle.getAttribute("aria-expanded"), "true");
-    sortTrigger.click();
-    updated.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
-    assert.equal(sortMenu.hidden, true);
-    assert.equal(document.activeElement, sortTrigger);
-    assert.equal(moreToggle.getAttribute("aria-expanded"), "true");
+    sort.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
+    assert.equal(document.activeElement, moreToggle);
+    assert.equal(moreToggle.getAttribute("aria-expanded"), "false");
     const card = root.querySelector(".ct-card");
-    const choice = root.querySelector('[data-layout="masonry"]');
+    const choice = root.querySelector('.ct-layout-select option[value="masonry"]');
     root.querySelector(".ct-tree-toggle").click();
     assert.equal(root.dataset.treeVisible, "true");
     assert.equal(root.querySelector(".ct-breadcrumb").hidden, true);
@@ -877,11 +871,16 @@ test("mobile view switches preserve the card nodes, local filter and current bra
     assert.equal(root.querySelector(".ct-mobile-options").hidden, false);
     moreToggle.click();
     assert.equal(moreToggle.getAttribute("aria-expanded"), "true");
-    choice.click();
+    assert.equal(root.querySelector(".ct-card-options").hidden, true);
+    assert.equal(root.querySelector(".ct-tree-options").hidden, false);
+    root.querySelector(".ct-tree-toggle").click();
+    moreToggle.click();
+    choose(root, "layout", "masonry");
+    moreToggle.click();
     assert.equal(root.dataset.treeVisible, "false");
     assert.equal(root.querySelector(".ct-breadcrumb").hidden, true);
     assert.equal(root.querySelector(".ct-mobile-title").textContent, "父文档");
-    assert.equal(choice.getAttribute("aria-pressed"), "true");
+    assert.equal(choice.selected, true);
     assert.equal(moreToggle.getAttribute("aria-expanded"), "false");
     assert.equal(root.querySelector(".ct-mobile-options-panel").hidden, true);
     assert.equal(card.querySelector(".ct-card-title").textContent, "星图");
@@ -902,9 +901,8 @@ test("mobile view switches preserve the card nodes, local filter and current bra
     await new Promise(setImmediate);
     assert.equal(root.querySelector(".ct-mobile-title").textContent, "知识库");
     const back = root.querySelector(".ct-up");
-    assert.equal(back.hidden, false);
-    assert.equal(back.getAttribute("aria-label"), "返回文档树");
-    back.click();
+    assert.equal(back.hidden, true);
+    root.querySelector(".ct-tree-toggle").click();
     assert.equal(root.dataset.treeVisible, "true");
     assert.equal(back.hidden, true);
     assert.equal(input.value, "");
@@ -930,17 +928,16 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
 
     size(560);
     assert.equal(root.style.getPropertyValue("--ct-card-height"), "120px");
-    const sort = menu.querySelector(".ct-mobile-options-panel").firstElementChild;
-    assert.ok(sort.matches(".ct-sort"));
-    assert.equal(sort.querySelector('[aria-selected="true"]').dataset.sort, "tree");
+    const sort = menu.querySelector(".ct-sort-select");
+    assert.equal(sort.value, "tree");
     assert.equal(root.querySelector(".ct-breadcrumb").hidden, true);
     assert.equal(menu.hidden, false);
     assert.equal(root.dataset.layout, "list");
     assert.equal(input.parentElement.hidden, false);
     assert.equal(root.style.getPropertyValue("--ct-font-size"), "15px");
-    const masonry = menu.querySelector('[data-layout="masonry"]');
+    const masonry = menu.querySelector('.ct-layout-select option[value="masonry"]');
     menu.querySelector(".ct-more-toggle").click();
-    masonry.click();
+    choose(root, "layout", "masonry");
     assert.equal(root.dataset.layout, "masonry");
     assert.equal(root.querySelector(".ct-expand-workspace").closest(".ct-mobile-options"), menu);
     size(0);
@@ -949,12 +946,12 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
     size(561);
     assert.equal(root.style.getPropertyValue("--ct-card-height"), "290px");
     assert.equal(menu.hidden, false);
-    assert.equal(menu.querySelector('[data-layout="grid"]').hidden, false);
-    assert.equal(menu.querySelector('[data-layout="masonry"]').hidden, true);
+    assert.equal(menu.querySelector('.ct-layout-select option[value="grid"]').hidden, false);
+    assert.equal(menu.querySelector('.ct-layout-select option[value="masonry"]').hidden, true);
     assert.equal(menu.querySelector(".ct-grouping-select").value, "none");
     assert.equal(root.hasAttribute("data-compact-layout"), false);
     assert.equal(root.dataset.layout, undefined);
-    assert.equal(root.querySelector(".ct-sort").closest(".ct-mobile-options"), menu);
+    assert.equal(root.querySelector(".ct-sort-select").closest(".ct-mobile-options"), menu);
     assert.equal(root.querySelector(".ct-expand-workspace").closest(".ct-mobile-options"), menu);
     assert.equal(root.querySelector(".ct-breadcrumb").closest(".ct-toolbar"), root.firstElementChild);
     assert.equal(root.querySelector(".ct-breadcrumb").hidden, false);
@@ -964,7 +961,7 @@ test("a desktop dock switches layouts at the width boundary without replacing ca
 
     size(320);
     assert.equal(root.dataset.layout, "masonry");
-    assert.equal(masonry.getAttribute("aria-pressed"), "true");
+    assert.equal(masonry.selected, true);
     assert.equal(root.querySelector(".ct-card"), card);
 });
 
@@ -1000,11 +997,11 @@ test("a desktop tab restores the view chosen for each width", async t => {
     const entries = [doc("first", "/first.sy", "First"), doc("second", "/second.sy", "Second")];
     const {view, store, root} = mount(t, {"/": entries}, "tab");
     const resize = width => view.layoutObserver.callback([{contentRect: {width}}]);
-    const option = layout => root.querySelector(`.ct-layout-options [data-layout="${layout}"]`);
+    const option = layout => root.querySelector(`.ct-layout-select option[value="${layout}"]`);
     const select = layout => {
-        root.querySelector(".ct-more-toggle").click();
+        if (root.querySelector(".ct-mobile-options-panel").hidden) root.querySelector(".ct-more-toggle").click();
         assert.equal(option(layout).hidden, false);
-        option(layout).click();
+        choose(root, "layout", layout);
     };
     await store.start();
     chooseGrouping(root, "day");
@@ -1016,9 +1013,9 @@ test("a desktop tab restores the view chosen for each width", async t => {
 
     resize(560);
     assert.equal(option("grid").hidden, true);
-    assert.equal(option("list").getAttribute("aria-pressed"), "true");
+    assert.equal(option("list").selected, true);
     assert.equal(root.querySelectorAll(".ct-card-group").length, 0);
-    assert.equal(root.querySelector(".ct-sort-trigger").hidden, false);
+    assert.equal(root.querySelector(".ct-sort-select").parentElement.hidden, false);
     select("masonry");
     assert.equal(root.hasAttribute("data-compact-cards"), true);
 
@@ -1026,7 +1023,7 @@ test("a desktop tab restores the view chosen for each width", async t => {
     assert.equal(option("masonry").hidden, true);
     assert.equal(root.querySelector(".ct-grouping-select").value, "day");
     assert.equal(root.querySelectorAll(".ct-card-group").length, 1);
-    assert.equal(root.querySelector(".ct-sort-trigger").hidden, true);
+    assert.equal(root.querySelector(".ct-sort-select").parentElement.hidden, true);
     assert.equal(option("grid").hidden, false);
     assert.equal(option("list").hidden, false);
     select("list");
@@ -1040,7 +1037,7 @@ test("a desktop tab restores the view chosen for each width", async t => {
 
     resize(560);
     resize(0);
-    assert.equal(option("masonry").getAttribute("aria-pressed"), "true");
+    assert.equal(option("masonry").selected, true);
     assert.equal(root.querySelectorAll(".ct-card-group").length, 0);
     assert.equal(store.settings().wideCardGrouping, "day");
     assert.equal(store.settings().narrowCardLayout, "masonry");
@@ -1089,7 +1086,7 @@ test("only notebook roots offer folder documents and ordinary documents still ac
     folder.querySelector(".ct-card-menu").click();
     assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
     root.querySelector('[data-menu-action="open-folder-doc"]').click();
-    assert.deepEqual(opened, [["created-0", false]]);
+    assert.deepEqual(opened, [["created-0", true]]);
     folder.querySelector(".ct-card-main").click();
     await new Promise(setImmediate);
     assert.equal(store.selection.id, "created-0");
@@ -1103,7 +1100,8 @@ test("only notebook roots offer folder documents and ordinary documents still ac
     assert.equal(root.querySelector(".ct-create-dialog").hidden, true);
     more.click();
     const create = root.querySelector(".ct-create-document");
-    assert.equal(create.textContent, "新建子文档");
+    assert.equal(create.querySelector("span").textContent, "新建子文档");
+    assert.equal(create.querySelector("small").textContent, "父文档");
     create.click();
     await confirmTitle("新/文档");
     assert.deepEqual(created, [
@@ -1550,9 +1548,10 @@ test("narrow date grouping can switch between single cards and masonry", async t
     assert.equal(root.dataset.layout, "list");
     toggle.click();
     root.querySelector(".ct-more-toggle").click();
-    const masonry = root.querySelector('[data-layout="masonry"]');
-    assert.equal(masonry.closest(".ct-layout-options").hidden, false);
-    masonry.click();
+    const masonry = root.querySelector('.ct-layout-select option[value="masonry"]');
+    assert.equal(masonry.closest(".ct-card-options").hidden, false);
+    if (root.querySelector(".ct-mobile-options-panel").hidden) root.querySelector(".ct-more-toggle").click();
+    choose(root, "layout", "masonry");
     assert.equal(root.dataset.layout, "masonry");
     assert.equal(root.dataset.grouping, "month");
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
@@ -1610,4 +1609,124 @@ test("document bookmarks reuse the child count button with cached and batched me
     assert.equal(view.bookmarkGroupId, null);
     assert.equal(store.selection.path, uncachedPath);
     assert.ok(card("child"));
+});
+
+test("return restores a paginated filter and keyboard focus only in the initiating view", async t => {
+    const docs = Array.from({length: 45}, (_, i) => doc(`d${i}`, `/d${i}.sy`, `Project ${i}`, 1));
+    const {view, root, store} = mount(t, {"/": docs, "/d42.sy": [doc("child", "/d42/child.sy", "Child")]}, "dock");
+    view.updateLayout(420);
+    const otherRoot = document.body.appendChild(document.createElement("div"));
+    const other = new CardTreeView(otherRoot, store, {open() {}});
+    try {
+        await store.start();
+        view.showSearch(true);
+        view.search.value = "Project";
+        view.updateFilter();
+        view.loadMoreCards();
+        view.scroller.scrollTop = 760;
+        other.showSearch(true);
+        other.search.value = "Project 4";
+        other.updateFilter();
+        other.scroller.scrollTop = 125;
+        const child = () => root.querySelector('[data-doc-id="d42"] .ct-card-children');
+        child().focus();
+        child().click();
+        await new Promise(setImmediate);
+        assert.equal(store.selection.id, "d42");
+        assert.equal(view.search.value, "");
+        assert.equal(other.search.value, "");
+        view.up.focus();
+        view.up.click();
+        await new Promise(setImmediate);
+        assert.equal(view.search.value, "Project");
+        assert.equal(view.search.parentElement.hidden, false);
+        assert.equal(view.cardNodes.size, 45);
+        assert.equal(view.scroller.scrollTop, 760);
+        assert.equal(document.activeElement, child());
+        assert.equal(other.search.value, "Project 4");
+        assert.equal(other.scroller.scrollTop, 125);
+        assert.equal(view.returnPositions.size, 0);
+    } finally {
+        other.destroy();
+    }
+});
+
+test("the Dock tree folds auxiliary sections, respects the recent document count and switches menus", async t => {
+    const parent = doc("p", "/p.sy", "Parent", 1);
+    const {root, view, store} = mount(t, {"/": [parent]}, "dock");
+    store.api.recentDocs = async () => Array.from({length: 8}, (_, i) => ({rootID: `d${i}`, title: `Note ${i}`}));
+    store.api.pinnedDocs = async () => [parent];
+    view.updateLayout(420);
+    await store.start();
+    assert.equal(view.up.hidden, true);
+    assert.equal(store.treeSections.bookmarks, false);
+    assert.equal(store.treeSections.pinned, false);
+    root.querySelector(".ct-tree-toggle").click();
+    view.moreToggle.click();
+    assert.equal(root.querySelector(".ct-tree-options").hidden, false);
+    assert.equal(root.querySelector(".ct-card-options").hidden, true);
+    assert.equal(view.createDocument.hidden, true);
+    root.querySelector(".ct-expand-sections").click();
+    assert.ok(Object.values(store.treeSections).every(Boolean));
+    const count = () => root.querySelectorAll(".ct-recent-row").length;
+    assert.equal(count(), 8);
+    assert.equal(view.recentList.children.length, 8);
+    store.setRecentDocCount(5);
+    await store.setRecentSort("updated");
+    assert.equal(count(), 5);
+    assert.equal(view.recentList.children.length, 5);
+    assert.ok([...view.recentList.children].every(item => !item.hidden));
+    store.setRecentDocCount(2);
+    assert.equal(count(), 2);
+    store.setRecentDocCount(7);
+    assert.equal(count(), 7);
+    const toggle = root.querySelector(".ct-recent .ct-tree-section-toggle");
+    toggle.click();
+    assert.equal(view.recentList.hidden, true);
+    toggle.click();
+    assert.equal(view.recentList.hidden, false);
+    assert.equal(count(), 7);
+    root.querySelector(".ct-tree-toggle").click();
+    view.moreToggle.click();
+    assert.equal(root.querySelector(".ct-tree-options").hidden, true);
+    assert.equal(root.querySelector(".ct-card-options").hidden, false);
+    assert.equal(view.createDocument.hidden, false);
+});
+
+test("deep navigation reveals the selected ancestor chain and breadcrumbs restore the parent filter", async t => {
+    const first = doc("p", "/p.sy", "Parent", 1);
+    const second = doc("c", "/p/c.sy", "Child", 1);
+    const target = doc("g", "/p/c/g.sy", "Grandchild", 1);
+    const {view, store, root} = mount(t, {"/": [first], [first.path]: [second], [second.path]: [target]});
+    await store.start();
+    view.showSearch(true);
+    view.search.value = "Parent";
+    view.updateFilter();
+    await view.selectDoc(target);
+    await new Promise(setImmediate);
+    assert.equal(root.querySelector('.ct-notebook-tree [aria-selected="true"]').dataset.treeKey, "box:/p/c/g.sy");
+    assert.equal(store.expanded.has("box:/p/c/g.sy"), false);
+    root.querySelector(".ct-notebook-crumb").click();
+    await new Promise(setImmediate);
+    assert.equal(view.search.value, "Parent");
+    assert.equal(view.search.parentElement.hidden, false);
+    await view.selectDoc(first);
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    assert.equal(view.search.value, "");
+});
+
+test("empty-state actions clear a filter and respect read-only notebooks", async t => {
+    const {store, view, root} = mount(t, {"/": []});
+    await store.start();
+    view.showSearch(true);
+    view.search.value = "none";
+    view.updateFilter();
+    root.querySelector(".ct-empty-action").click();
+    assert.equal(view.query, "");
+    assert.equal(document.activeElement, view.search);
+    assert.equal(root.querySelector(".ct-empty-action").textContent, "新建文档");
+    window.siyuan = {config: {readonly: true}};
+    view.render();
+    assert.equal(root.querySelector(".ct-empty-action"), null);
+    assert.equal(view.createDocument.hidden, true);
 });

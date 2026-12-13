@@ -80,10 +80,10 @@ export class CardTreeStore {
         this.branchRequests = new Map();
         this.expanded = new Set(Array.isArray(settings.expanded) ? settings.expanded : []);
         this.treeSections = {
-            pinned: settings.treeSections?.pinned !== false,
+            pinned: settings.treeSections?.pinned === true,
             recent: settings.treeSections?.recent !== false,
             notebooks: settings.treeSections?.notebooks !== false,
-            bookmarks: settings.treeSections?.bookmarks !== false,
+            bookmarks: settings.treeSections?.bookmarks === true,
         };
         this.previews = new Map();
         this.previewRequests = new Map();
@@ -267,7 +267,7 @@ export class CardTreeStore {
         finally { if (this.branchRequests.get(key) === request) this.branchRequests.delete(key); }
     }
 
-    async select(selection, {refresh = false} = {}) {
+    async select(selection, {refresh = false, returning = false} = {}) {
         if (this.disposed) return false;
         const generation = ++this.generation;
         const key = documentKey(selection.notebookId, selection.path);
@@ -294,11 +294,23 @@ export class CardTreeStore {
         if (!refresh) this.activeBookmarkGroupId = null;
         let current = this.documents.get(key);
         this.selection = current ? this.documentSelection(current) : {...selection};
+        // Reveal the path without expanding the selected node or unrelated siblings.
+        const missing = [];
+        if (!refresh && !error && selection.id) {
+            let path = selection.path;
+            while (path !== "/") {
+                path = parentPath(path);
+                const ancestorKey = documentKey(selection.notebookId, path);
+                this.expanded.add(ancestorKey);
+                if (!this.branches.has(ancestorKey)) missing.push(path);
+            }
+        }
         this.cards = docs || [];
         this.error = error;
         this.loading = false;
         this.save();
-        this.emit(refresh ? {} : {selection: true});
+        this.emit(refresh ? {} : {selection: true, returning});
+        if (missing.length) this.loadMissingAncestors(selection.notebookId, missing, generation);
         if (context && !current) context.then(() => {
             current = this.documents.get(key);
             if (generation !== this.generation || !current || this.selection?.id !== current.id) return;
@@ -307,6 +319,20 @@ export class CardTreeStore {
             this.emit({context: true});
         });
         return !error;
+    }
+
+    async loadMissingAncestors(notebookId, missing, generation) {
+        // Native tree clicks and bookmarks can skip unloaded levels. Load root first.
+        for (const path of missing.reverse()) {
+            const key = documentKey(notebookId, path);
+            if (generation !== this.generation || this.disposed || !this.expanded.has(key)) return;
+            try { await this.loadBranch(notebookId, path); }
+            catch {
+                if (generation === this.generation) this.expanded.delete(key);
+                break;
+            }
+        }
+        if (generation === this.generation && !this.disposed) this.emit({tree: true, reveal: true});
     }
 
     cancelPendingSelection() {
@@ -549,6 +575,12 @@ export class CardTreeStore {
         this.recentDocCount = count;
         this.save();
         this.emit({recent: true});
+    }
+
+    expandTreeSections() {
+        for (const name of Object.keys(this.treeSections)) this.treeSections[name] = true;
+        this.save();
+        this.emit({treeSections: true});
     }
 
     collapseTree() {
@@ -875,18 +907,18 @@ export class CardTreeStore {
         const path = parentPath(selection.path);
         if (path === "/") {
             const notebook = this.notebooks.find(item => item.id === selection.notebookId);
-            if (notebook) await this.select(this.notebookSelection(notebook));
+            if (notebook) await this.select(this.notebookSelection(notebook), {returning: true});
             return;
         }
         const parent = this.documents.get(documentKey(selection.notebookId, path));
-        if (parent) await this.select(this.documentSelection(parent));
+        if (parent) await this.select(this.documentSelection(parent), {returning: true});
         else {
             // Resolve a restored selection's parent from its sibling list.
             const generation = this.generation;
             await this.loadBranch(selection.notebookId, parentPath(path));
             if (this.generation !== generation) return;
             const resolved = this.documents.get(documentKey(selection.notebookId, path));
-            if (resolved) await this.select(this.documentSelection(resolved));
+            if (resolved) await this.select(this.documentSelection(resolved), {returning: true});
         }
     }
 
