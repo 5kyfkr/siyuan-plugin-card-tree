@@ -1,4 +1,13 @@
 // This small optional adapter is isolated because native tree DOM is not a public plugin API.
+export function requestNotebookUnlock(notebookId) {
+    // Let SiYuan own the password dialog. Virtualized roots can be absent from the DOM.
+    const rows = document.querySelectorAll(".file-tree__items li[data-type='navigation-closed'][data-tree-key]");
+    const row = [...rows].find(item => item.dataset.treeKey === "notebook:" + notebookId);
+    if (!row || row.getAttribute("aria-disabled") === "true" || window.siyuan?.config?.readonly) return false;
+    row.click();
+    return true;
+}
+
 export function nativeTreeDocument(target) {
     const label = target?.closest?.(".b3-list-item__text");
     const row = label?.closest(".sy__file li[data-type='navigation-file']");

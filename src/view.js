@@ -433,6 +433,12 @@ export class CardTreeView {
         });
         this.search.addEventListener("input", () => this.updateFilter());
         this.unsubscribe = store.subscribe(change => {
+            if (change.readable) {
+                // Bookmark views keep their own cards and requests outside the shared branch cache.
+                this.cancelBookmarkNavigation();
+                this.bookmarkController?.abort();
+                this.bookmarkDocs = this.bookmarkDocs.filter(doc => !doc.notebookId || change.readable.has(doc.notebookId));
+            }
             if (change.navigationPending) {
                 this.cancelBookmarkNavigation();
                 return;
@@ -1506,10 +1512,13 @@ export class CardTreeView {
         this.pinnedTree.replaceChildren(...pins.map(doc => this.treeNode(doc, 1, doc.id)));
         this.renderBookmarkTree();
         this.tree.replaceChildren();
-        for (const notebook of this.store.notebooks) {
+        const roots = window.siyuan?.config?.fileTree?.showLockedNotebooks === true
+            ? this.store.notebookRoots : this.store.notebooks;
+        for (const notebook of roots) {
             this.tree.append(this.treeNode({
                 notebookId: notebook.id, path: "/", id: "", title: notebook.name, icon: notebook.icon,
-                subFileCount: notebook.subFileCount || 1,
+                locked: notebook.locked, unavailable: notebook.locked && window.siyuan.config.readonly,
+                subFileCount: notebook.locked ? 0 : notebook.subFileCount || 1,
             }, 1));
         }
         if (active) {
@@ -1606,7 +1615,7 @@ export class CardTreeView {
         const key = documentKey(doc.notebookId, path);
         const selected = !this.bookmarkGroupId && this.store.selection &&
             documentKey(this.store.selection.notebookId, this.store.selection.path) === key;
-        const expanded = this.store.expanded.has(key);
+        const expanded = !doc.locked && this.store.expanded.has(key);
         const li = element("li", "ct-tree-item");
         li.setAttribute("role", "none");
         const row = element("div", "ct-tree-row");
@@ -1617,9 +1626,10 @@ export class CardTreeView {
         row.tabIndex = doc.unavailable ? -1 : 0;
         if (doc.id && path !== "/" && !doc.unavailable) this.markDocumentColor(row, doc.id);
         if (doc.unavailable) row.setAttribute("aria-disabled", "true");
-        row.title = doc.title;
+        row.title = doc.locked ? doc.title + (doc.unavailable ? "（已锁定）" : "（已锁定，点击解锁）") : doc.title;
+        if (doc.locked) row.setAttribute("aria-label", row.title);
         row.style.setProperty("--ct-depth", depth - 1);
-        const hasChildren = !doc.unavailable && (path === "/" || doc.subFileCount > 0);
+        const hasChildren = !doc.locked && !doc.unavailable && (path === "/" || doc.subFileCount > 0);
         if (hasChildren) row.setAttribute("aria-expanded", String(expanded));
         const toggle = button(expanded ? "折叠" : "展开", "ct-tree-arrow", "iconRight");
         toggle.tabIndex = -1;
@@ -1629,12 +1639,12 @@ export class CardTreeView {
             event.stopPropagation();
             this.store.toggle(doc.notebookId, path);
         });
-        const treeIcon = doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
+        const treeIcon = doc.locked ? icon("iconLock") : doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
         row.append(toggle, treeIcon, element("span", "ct-tree-text", doc.title));
         if (doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
         if (this.pinnedDocIds.has(doc.id)) row.append(pinIndicator());
         if (pinnedRoot) row.append(openIndicator());
-        if (doc.id || path === "/") {
+        if (!doc.locked && (doc.id || path === "/")) {
             const menu = button(doc.id ? "笔记菜单" : "笔记本菜单", "ct-button ct-tree-menu", "iconMore");
             menu.setAttribute("aria-haspopup", "menu");
             menu.setAttribute("aria-expanded", "false");
@@ -1644,16 +1654,18 @@ export class CardTreeView {
         }
         li.append(row);
         if (doc.unavailable) return li;
-        row.addEventListener("click", () => pinnedRoot
-            ? this.actions.open(doc.id, this.dock)
-            : this.run(() => this.selectTreeDoc(doc)));
+        const activate = () => {
+            if (doc.locked) this.actions.unlockNotebook?.(doc.notebookId);
+            else if (pinnedRoot) this.actions.open(doc.id, this.dock);
+            else this.run(() => this.selectTreeDoc(doc));
+        };
+        row.addEventListener("click", activate);
         if (!pinnedRoot) row.addEventListener("dblclick", () => { if (doc.id) this.actions.open(doc.id, this.dock); });
         row.addEventListener("keydown", event => {
             if (event.target !== row) return;
             if (event.key === "Enter" || event.key === " ") {
                 event.preventDefault();
-                if (pinnedRoot) this.actions.open(doc.id, this.dock);
-                else this.run(() => this.selectTreeDoc(doc));
+                activate();
             } else if (event.key === "ArrowRight" && hasChildren && !expanded) {
                 event.preventDefault();
                 this.store.toggle(doc.notebookId, path);

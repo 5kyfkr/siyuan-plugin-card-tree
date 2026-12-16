@@ -56,6 +56,57 @@ function chooseGrouping(root, mode) {
     root.querySelector(".ct-more-toggle").click();
 }
 
+test("an entirely locked library shows just the locked root in the read-only mobile tree", async t => {
+    const {store, root} = mount(t, {}, "mobile");
+    window.siyuan = {config: {fileTree: {showLockedNotebooks: true}, readonly: true}};
+    store.api.notebooks = async () => [{id: "box", name: "私人", encrypted: true, unlocked: false}];
+    await store.start();
+    const row = root.querySelector('[data-tree-key="box:/"]');
+    assert.equal(row.querySelector(".ct-tree-text").textContent, "私人");
+    assert.equal(row.getAttribute("aria-disabled"), "true");
+    assert.equal(store.selection, null);
+    assert.equal(root.querySelector(".ct-card, .ct-tree-loading"), null);
+    assert.match(root.textContent, /没有已打开的笔记本/);
+});
+
+test("locking the selected notebook keeps the mobile tree open and hides previously expanded children", async t => {
+    const {store, view, root} = mount(t, {}, "mobile");
+    window.siyuan = {config: {fileTree: {showLockedNotebooks: true}}};
+    let locked = false;
+    store.api.notebooks = async () => [
+        {id: "box", name: "私人", encrypted: true, closed: locked, unlocked: !locked},
+        {id: "next", name: "工作"},
+    ];
+    store.api.children = async id => id === "box" ? [doc("secret", "/secret.sy", "机密文档")] : [];
+    await store.start();
+    view.setTreeVisible(true);
+    assert.match(root.textContent, /机密文档/);
+    locked = true;
+    await store.refresh();
+    assert.equal(store.selection.notebookId, "next");
+    assert.equal(view.treeVisible, true);
+    assert.ok(root.querySelector('[data-tree-key="box:/"] use[href="#iconLock"]'));
+    assert.doesNotMatch(root.textContent, /机密文档/);
+});
+
+test("locking a bookmarked notebook removes stale cards without fetching their previews again", async t => {
+    const {store, view, root} = mount(t, {}, "tab", {bookmarkGroups: [{id: "g", name: "书签", docs: ["secret"]}]});
+    let locked = false;
+    store.api.notebooks = async () => [{id: "box", name: "私人", encrypted: true, closed: locked, unlocked: !locked}];
+    store.api.blockInfo = async id => ({rootID: id, box: "box", path: "/secret.sy", rootTitle: "机密文档"});
+    await store.start();
+    await view.selectBookmarkGroup("g");
+    assert.match(root.textContent, /机密文档/);
+    const reads = [];
+    store.api.preview = async doc => { reads.push(doc.id); return {content: ""}; };
+    locked = true;
+    await store.refresh();
+    await new Promise(setImmediate);
+    assert.deepEqual(reads, []);
+    assert.doesNotMatch(root.textContent, /机密文档/);
+    assert.equal(view.bookmarkGroupId, "g");
+});
+
 test("tree nodes show notebook and document icons, with a fallback for invalid or missing images", async t => {
     const icons = {
         emoji: "1f469-200d-1f4bb",

@@ -58,6 +58,7 @@ export class CardTreeStore {
         this.persist = persist;
         this.parse = parse;
         this.notebooks = [];
+        this.notebookRoots = [];
         this.bookmarkGroups = Array.isArray(settings.bookmarkGroups)
             ? settings.bookmarkGroups.filter(validBookmarkGroup)
             : [];
@@ -169,14 +170,31 @@ export class CardTreeStore {
 
     save(bookmarksChanged = false) { this.persist(this.settings(), bookmarksChanged); }
 
+    setNotebooks(items) {
+        // Only tree roots may include locked notebooks. Navigation, bookmarks and restoration use the readable list.
+        this.notebookRoots = [];
+        this.notebooks = [];
+        for (const item of items) {
+            if (item.encrypted && (item.closed || !item.unlocked || (item.state && item.state !== "Unlocked"))) {
+                this.notebookRoots.push({id: item.id, name: item.name, locked: true});
+            } else if (!item.closed) {
+                this.notebookRoots.push(item);
+                this.notebooks.push(item);
+            }
+        }
+    }
+
     async start() {
         if (this.started || this.disposed) return;
         this.started = true;
         this.loading = true;
         this.emit();
+        const signal = this.controller.signal;
         const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
-            this.notebooks = await this.api.notebooks(this.controller.signal);
+            const notebooks = await this.api.notebooks(signal);
+            if (signal.aborted || this.disposed) return;
+            this.setNotebooks(notebooks);
             const notebook = this.notebooks.find(item => item.id === this.restored?.notebookId) || this.notebooks[0];
             if (notebook) {
                 const selection = this.restored?.notebookId === notebook.id ? this.restored : this.notebookSelection(notebook);
@@ -188,7 +206,7 @@ export class CardTreeStore {
                 this.emit();
             }
         } catch (error) {
-            if (this.disposed) return;
+            if (signal.aborted || this.disposed) return;
             this.error = error.message;
             this.loading = false;
             this.emit();
@@ -252,6 +270,7 @@ export class CardTreeStore {
     }
 
     async loadBranch(notebookId, path, retry = false) {
+        if (!this.notebooks.some(item => item.id === notebookId)) return [];
         const key = documentKey(notebookId, path);
         if (!retry && this.branches.has(key)) return this.branches.get(key);
         if (this.branchRequests.has(key)) return this.branchRequests.get(key);
@@ -268,7 +287,7 @@ export class CardTreeStore {
     }
 
     async select(selection, {refresh = false, returning = false} = {}) {
-        if (this.disposed) return false;
+        if (this.disposed || !this.notebooks.some(item => item.id === selection.notebookId)) return false;
         const generation = ++this.generation;
         const key = documentKey(selection.notebookId, selection.path);
         let docs = this.branches.get(key);
@@ -613,7 +632,6 @@ export class CardTreeStore {
             if (this.disposed || signal.aborted) return;
             const separator = key.indexOf(":");
             const notebookId = key.slice(0, separator);
-            if (!this.notebooks.some(item => item.id === notebookId)) continue;
             try { await this.loadBranch(notebookId, key.slice(separator + 1)); } catch { this.expanded.delete(key); }
         }
         this.emit({tree: true});
@@ -940,6 +958,22 @@ export class CardTreeStore {
         this.emit(this.selection ? {context: true} : {});
         const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
+            // Check access before trying to resolve the previous document or its siblings.
+            const items = await this.api.notebooks(signal);
+            if (signal.aborted || generation !== this.generation || this.disposed) return;
+            const previous = this.notebooks;
+            this.setNotebooks(items);
+            const notebooks = this.notebooks;
+            const readable = new Set(notebooks.map(item => item.id));
+            const selectionClosed = this.selection && !readable.has(this.selection.notebookId);
+            if (selectionClosed) {
+                this.selection = null;
+                this.cards = [];
+            }
+            if (selectionClosed || previous.some(item => !readable.has(item.id))) {
+                this.emit({readable, selection: selectionClosed && !this.activeBookmarkGroupId});
+            }
+            if (selection && !readable.has(selection.notebookId)) selection = null;
             if (selection?.id && typeof this.api.blockInfo === "function") {
                 try {
                     const info = await this.api.blockInfo(selection.id, signal);
@@ -958,14 +992,11 @@ export class CardTreeStore {
                 }
             }
             if (signal.aborted || generation !== this.generation || this.disposed) return;
-            const notebooks = await this.api.notebooks(signal);
-            if (signal.aborted || generation !== this.generation || this.disposed) return;
-            this.notebooks = notebooks;
             const notebook = notebooks.find(item => item.id === selection?.notebookId) || notebooks[0];
             if (notebook) {
                 const sameNotebook = notebook.id === selection?.notebookId;
                 await this.select(sameNotebook ? selection : this.notebookSelection(notebook), {
-                    refresh: !navigating && (sameNotebook || this.activeBookmarkGroupId !== null),
+                    refresh: !navigating && (!selection || sameNotebook || this.activeBookmarkGroupId !== null),
                 });
             }
             else {

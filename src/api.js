@@ -36,7 +36,7 @@ export class KernelAPI {
 
     async notebooks(signal) {
         const data = await this.post("/api/notebook/lsNotebooks", {}, signal);
-        return (data?.notebooks || []).filter(item => item && !item.closed && !(item.encrypted && !item.unlocked));
+        return (data?.notebooks || []).filter(Boolean);
     }
 
     async recentDocs(signal, sortBy = "viewedAt") {

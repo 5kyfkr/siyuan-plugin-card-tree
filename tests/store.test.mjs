@@ -20,6 +20,47 @@ function fakeAPI() {
     return api;
 }
 
+test("restoring an expanded locked notebook skips its documents and selects the first readable root", async () => {
+    const api = fakeAPI();
+    api.notebooks = async () => [
+        {id: "locked", name: "加密", encrypted: true, closed: true, unlocked: false},
+        {id: "closed", name: "关闭", closed: true},
+        {id: "locking", name: "锁定中", encrypted: true, unlocked: true, state: "Locking"},
+        {id: "box", name: "可读", encrypted: true, unlocked: true, state: "Unlocked"},
+    ];
+    const selection = {notebookId: "locked", path: "/a.sy", id: "a", title: "项目"};
+    const store = new CardTreeStore(api, {selection, expanded: ["locked:/", "locked:/a.sy", "locking:/"]});
+    await store.start();
+    assert.deepEqual(store.notebooks.map(item => item.id), ["box"]);
+    assert.equal(store.selection.notebookId, "box");
+    assert.equal(await store.select(selection), false);
+    assert.deepEqual(api.calls, [["children", "box", "/"]]);
+});
+
+test("locking the current notebook clears its cards before document resolution and permits later unlock", async () => {
+    const api = fakeAPI();
+    let locked = false;
+    api.notebooks = async () => [{id: "box", name: "私人", encrypted: true, closed: locked, unlocked: !locked}];
+    api.blockInfo = async id => { api.calls.push(["blockInfo", id]); };
+    const store = new CardTreeStore(api, {}, () => {}, content => ({excerpt: content}));
+    await store.start();
+    await store.select(store.documentSelection(store.cards[0]));
+    assert.ok(store.previews.size);
+    api.calls.length = 0;
+    locked = true;
+    await store.refresh();
+    assert.deepEqual(api.calls, []);
+    assert.equal(store.selection, null);
+    assert.deepEqual(store.cards, []);
+    assert.equal(store.previews.size, 0);
+    assert.equal(store.documents.size, 0);
+    assert.equal(store.error, "");
+    locked = false;
+    await store.refresh();
+    assert.equal(store.selection.notebookId, "box");
+    assert.deepEqual(store.cards.map(item => item.id), ["a", "b"]);
+});
+
 test("selecting a document replaces the card list with direct children", async () => {
     const api = fakeAPI();
     const store = new CardTreeStore(api, {}, () => {}, content => ({excerpt: content}));

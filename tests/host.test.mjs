@@ -725,6 +725,58 @@ test("a late sync read cannot replace a newer local bookmark edit", async t => {
     assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);
 });
 
+test("SiYuan's locked notebook switch updates mounted trees and only the native tree handles unlock", async t => {
+    const {plugin, dom, calls} = await pluginFor("desktop", {expanded: ["secret:/"]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {document} = dom.window;
+    const {store} = plugin;
+    const config = {fileTree: {}};
+    dom.window.siyuan = {config};
+    store.start = Object.getPrototypeOf(store).start.bind(store);
+    const reads = [];
+    store.api.post = async (endpoint, body) => {
+        if (endpoint === "/api/notebook/lsNotebooks") return {notebooks: [
+            {id: "a", name: "工作"},
+            {id: "secret", name: "私人", encrypted: true, closed: true, unlocked: false, icon: "1f4da", subFileCount: 9},
+            {id: "closed", name: "已关闭", closed: true},
+            {id: "b", name: "资料", encrypted: true, unlocked: true},
+        ]};
+        if (endpoint === "/api/filetree/listDocsByPath") reads.push(body.notebook);
+        return [];
+    };
+    const root = document.body.appendChild(document.createElement("div"));
+    plugin.mount(root, "dock");
+    await plugin.storeStartPromise;
+    const labels = () => Array.from(root.querySelectorAll(".ct-notebook-tree .ct-tree-text"), node => node.textContent);
+    const setVisibility = async showLockedNotebooks => {
+        const update = Promise.withResolvers();
+        const unsubscribe = store.subscribe(change => { if (change.tree) update.resolve(); });
+        plugin.eventBus.emit("ws-main", {cmd: "settingChanged", data: {namespace: "fileTree"}});
+        config.fileTree = {showLockedNotebooks};
+        await update.promise;
+        unsubscribe();
+    };
+    assert.deepEqual(labels(), ["工作", "资料"]);
+    await setVisibility(true);
+    assert.deepEqual(labels(), ["工作", "私人", "资料"]);
+    const row = root.querySelector('[data-tree-key="secret:/"]');
+    assert.ok(row.querySelector('use[href="#iconLock"]'));
+    assert.equal(row.getAttribute("aria-expanded"), null);
+    assert.equal(row.querySelector(".ct-tree-menu, .ct-tree-count"), null);
+    assert.equal(row.parentElement.querySelector(".ct-tree-group"), null);
+    document.body.insertAdjacentHTML("beforeend", '<ul class="file-tree__items"><li data-type="navigation-closed" data-tree-key="notebook:secret"></li></ul>');
+    let unlocks = 0;
+    document.querySelector(".file-tree__items li").addEventListener("click", () => unlocks++);
+    row.click();
+    row.dispatchEvent(new dom.window.KeyboardEvent("keydown", {key: "Enter"}));
+    assert.equal(unlocks, 2);
+    assert.equal(calls.inputDialogs.length, 0);
+    assert.equal(store.selection.notebookId, "a");
+    await setVisibility(false);
+    assert.deepEqual(labels(), ["工作", "资料"]);
+    assert.deepEqual(reads, ["a"]);
+});
+
 test("Dock lock suspends only native tree clicks and all Dock entry points use the main editor", async t => {
     const {plugin, calls, dom} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });

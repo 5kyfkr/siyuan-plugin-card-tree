@@ -2,17 +2,18 @@ import {Plugin, Setting, Dialog, confirm, getActiveEditor, getAllEditor, getFron
 import {KernelAPI} from "./api.js";
 import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT} from "./store.js";
 import {CardTreeView} from "./view.js";
-import {nativeTreeSelection} from "./native-tree.js";
+import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
 
 const TAB_TYPE = "card-workspace";
 const DOCK_TYPE = "child-cards";
 const SETTINGS_FILE = "settings.json";
+const NOTEBOOK_COMMANDS = new Set(["mount", "unmount", "closeBox", "removeBox", "opened-notebook", "lockNotebook", "unlockNotebook"]);
 const TREE_COMMANDS = new Set([
+    ...NOTEBOOK_COMMANDS,
     "create", "rename", "removeDoc", "moveDocs", "sort", "docSortModeChanged",
-    "mount", "unmount", "closeBox", "removeBox", "renamenotebook", "opened-notebook",
+    "renamenotebook", "boxDocFeatureChanged",
     "heading2doc", "li2doc", "createdailynote", "docsImported", "notebookIconChanged",
-    "lockNotebook", "unlockNotebook", "boxDocFeatureChanged",
 ]);
 
 export default class CardTreePlugin extends Plugin {
@@ -213,10 +214,13 @@ export default class CardTreePlugin extends Plugin {
         this.onWS = event => {
             if (this.disposed) return;
             const cmd = event.detail?.cmd;
+            if (NOTEBOOK_COMMANDS.has(cmd)) return this.onSync();
             if (cmd === "transactions" || TREE_COMMANDS.has(cmd)) this.hoverPreview.invalidate();
             if (!this.views.size) return;
             if (TREE_COMMANDS.has(cmd)) this.scheduleRefresh();
-            else if (cmd === "transactions") {
+            else if (cmd === "settingChanged" && ["fileTree", "*"].includes(event.detail.data?.namespace)) {
+                this.syncTreeSettings();
+            } else if (cmd === "transactions") {
                 clearTimeout(this.contentTimer);
                 this.contentTimer = setTimeout(() => {
                     if (!this.disposed && !this.store.loading) this.store.invalidatePreviews();
@@ -225,7 +229,8 @@ export default class CardTreePlugin extends Plugin {
         };
         this.onSync = () => {
             this.hoverPreview.invalidate();
-            if (this.views.size) this.scheduleRefresh();
+            // The shared store survives closing the last view, including the mobile workspace.
+            if (this.store.started || this.views.size) this.scheduleRefresh();
         };
         this.onRecentDoc = () => {
             if (!this.views.size) return;
@@ -278,6 +283,9 @@ export default class CardTreePlugin extends Plugin {
         let view;
         view = new CardTreeView(root, this.store, {
             open: (id, mainPane) => this.openDocument(id, mainPane),
+            unlockNotebook: id => {
+                if (!requestNotebookUnlock(id)) showMessage("请在思源原生文档树中解锁此笔记本", 3500, "info");
+            },
             openBlock: (id, mainPane) => this.openBookmarkBlock(id, mainPane),
             pickBookmarkIcon: typeof openEmoji === "function" ? (position, selectedCB) => openEmoji({
                 position, selectedCB,
@@ -529,6 +537,19 @@ export default class CardTreePlugin extends Plugin {
         };
     }
 
+    syncTreeSettings() {
+        // SiYuan replaces fileTree asynchronously after notifying plugins. Wait for that snapshot on slow hosts.
+        clearTimeout(this.treeSettingsTimer);
+        const previous = window.siyuan?.config?.fileTree;
+        const visible = previous?.showLockedNotebooks;
+        const check = delay => {
+            const current = window.siyuan?.config?.fileTree;
+            if (current !== previous || current?.showLockedNotebooks !== visible || delay >= 1600) this.store.emit({tree: true});
+            else this.treeSettingsTimer = setTimeout(() => check(delay * 2), delay);
+        };
+        check(50);
+    }
+
     scheduleRefresh() {
         clearTimeout(this.refreshTimer);
         this.refreshTimer = setTimeout(() => {
@@ -591,6 +612,7 @@ export default class CardTreePlugin extends Plugin {
         this.workspaceDialog?.destroy();
         clearTimeout(this.saveTimer);
         clearTimeout(this.refreshTimer);
+        clearTimeout(this.treeSettingsTimer);
         clearTimeout(this.contentTimer);
         clearTimeout(this.recentTimer);
         clearTimeout(this.pinsRefreshTimer);
