@@ -1,6 +1,6 @@
 import {Plugin, Setting, Dialog, confirm, getActiveEditor, getAllEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
-import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT} from "./store.js";
+import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
@@ -11,7 +11,7 @@ const SETTINGS_FILE = "settings.json";
 const NOTEBOOK_COMMANDS = new Set(["mount", "unmount", "closeBox", "removeBox", "opened-notebook", "lockNotebook", "unlockNotebook"]);
 const TREE_COMMANDS = new Set([
     ...NOTEBOOK_COMMANDS,
-    "create", "rename", "removeDoc", "moveDocs", "sort", "docSortModeChanged",
+    "create", "rename", "removeDoc", "moveDocs",
     "renamenotebook", "boxDocFeatureChanged",
     "heading2doc", "li2doc", "createdailynote", "docsImported", "notebookIconChanged",
 ]);
@@ -147,6 +147,25 @@ export default class CardTreePlugin extends Plugin {
             },
         });
         this.setting.addItem({
+            title: "文档树行间距",
+            description: `在默认行高上增减像素（${MIN_TREE_ROW_SPACING} 至 +${MAX_TREE_ROW_SPACING} px）。负值更紧凑，正值更宽松，0 恢复默认。`,
+            createActionElement: () => {
+                const input = document.createElement("input");
+                input.className = "b3-text-field";
+                input.type = "number";
+                input.min = String(MIN_TREE_ROW_SPACING);
+                input.max = String(MAX_TREE_ROW_SPACING);
+                input.step = "1";
+                input.value = String(this.store.treeRowSpacing);
+                input.setAttribute("aria-label", "文档树行间距（像素）");
+                input.addEventListener("change", () => {
+                    this.store.setTreeRowSpacing(input.value);
+                    input.value = String(this.store.treeRowSpacing);
+                });
+                return input;
+            },
+        });
+        this.setting.addItem({
             title: "卡片标题行数",
             description: "自动模式根据卡片密度和高度决定标题的最大行数。",
             createActionElement: () => {
@@ -217,6 +236,13 @@ export default class CardTreePlugin extends Plugin {
             if (NOTEBOOK_COMMANDS.has(cmd)) return this.onSync();
             if (cmd === "transactions" || TREE_COMMANDS.has(cmd)) this.hoverPreview.invalidate();
             if (!this.views.size) return;
+            const data = event.detail?.data;
+            if (cmd === "docSortModeChanged" || cmd === "filetreeSortChanged" || cmd === "sort") {
+                // Manual reordering reports the parent directory; sort modes report a document path.
+                const path = data?.parentPath || data?.path || "/";
+                const parent = path === "/" || path.endsWith(".sy") ? path : path + ".sy";
+                return this.store.refreshTreeOrder(data?.box || data?.notebook, parent, !data?.parentPath);
+            }
             if (TREE_COMMANDS.has(cmd)) this.scheduleRefresh();
             else if (cmd === "settingChanged" && ["fileTree", "*"].includes(event.detail.data?.namespace)) {
                 this.syncTreeSettings();
@@ -304,13 +330,10 @@ export default class CardTreePlugin extends Plugin {
                 try { await this.store.setPinned(doc, pinned); }
                 catch (error) { showMessage((pinned ? "置顶失败：" : "取消置顶失败：") + error.message, 3500, "error"); }
             },
-            nativeMenu: typeof openDocTreeMenu === "function" ? async (doc, position) => {
-                const opened = await openDocTreeMenu({
-                    position,
-                    items: [{notebookId: doc.notebookId, id: doc.id || undefined}],
-                });
-                if (!opened) showMessage("暂时无法打开思源原生文档菜单", 3500, "error");
-            } : undefined,
+            nativeMenu: typeof openDocTreeMenu === "function" ? (doc, position) => openDocTreeMenu({
+                position,
+                items: [{notebookId: doc.notebookId, id: doc.id || undefined}],
+            }) : undefined,
         }, host, this.mobile);
         this.views.set(root, view);
         this.storeStartPromise ||= this.store.start();
@@ -544,8 +567,8 @@ export default class CardTreePlugin extends Plugin {
         const visible = previous?.showLockedNotebooks;
         const check = delay => {
             const current = window.siyuan?.config?.fileTree;
-            if (current !== previous || current?.showLockedNotebooks !== visible || delay >= 1600) this.store.emit({tree: true});
-            else this.treeSettingsTimer = setTimeout(() => check(delay * 2), delay);
+            if (current?.showLockedNotebooks !== visible) this.store.emit({tree: true});
+            else if (current === previous && delay < 1600) this.treeSettingsTimer = setTimeout(() => check(delay * 2), delay);
         };
         check(50);
     }

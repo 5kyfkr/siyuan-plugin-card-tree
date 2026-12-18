@@ -308,6 +308,173 @@ test("sidebar sections save their collapse states independently", async t => {
     assert.deepEqual(settings.treeSections, {pinned: false, recent: false, bookmarks: false, notebooks: false});
 });
 
+test("sidebar motion starts at the current height, ignores stale finishes and respects reduced motion", async t => {
+    const {root, view, store} = mount(t, {"/": []});
+    await store.start();
+    const button = root.querySelector(".ct-notebooks .ct-tree-section-toggle");
+    const list = view.tree;
+    const motions = [];
+    let visibleHeight;
+    Object.defineProperty(list, "offsetHeight", {get: () => list.hidden ? 0 : visibleHeight ?? 120});
+    list.animate = frames => {
+        const motion = {frames, cancel() { visibleHeight = undefined; }};
+        motions.push(motion);
+        return motion;
+    };
+    button.click();
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    assert.equal(list.hidden, false);
+    assert.ok(list.hasAttribute("inert"));
+    assert.deepEqual(motions[0].frames.map(frame => frame.height), ["120px", "0px"]);
+    visibleHeight = 48;
+    button.click();
+    assert.deepEqual(motions[1].frames.map(frame => frame.height), ["48px", "120px"]);
+    motions[0].onfinish();
+    assert.equal(view.sectionAnimations.size, 1);
+    motions[1].onfinish();
+    assert.equal(list.hidden, false);
+    assert.equal(list.hasAttribute("inert"), false);
+    assert.equal(view.sectionAnimations.size, 0);
+
+    window.matchMedia = () => ({matches: true});
+    button.click();
+    assert.equal(list.hidden, true);
+    button.click();
+    assert.equal(list.hidden, false);
+    assert.equal(motions.length, 2);
+});
+
+function mockBranchMotion() {
+    const motions = [];
+    Object.defineProperty(window.HTMLUListElement.prototype, "offsetHeight", {get() {
+        return this.hidden || this.closest("[hidden]") ? 0 : this.visibleHeight ?? this.childElementCount * 32;
+    }});
+    window.HTMLUListElement.prototype.animate = function (frames) {
+        const motion = {list: this, frames, cancel() { delete this.list.visibleHeight; }};
+        motions.push(motion);
+        return motion;
+    };
+    return motions;
+}
+
+test("notebook, pinned and nested document arrows animate in place and skip closing rows on keyboard navigation", async t => {
+    const parent = doc("a", "/a.sy", "A", 1);
+    const child = doc("c", "/a/c.sy", "C");
+    const {store, view} = mount(t, {"/": [parent, doc("b", "/b.sy", "B")], [parent.path]: [child]}, "tab", {treeSections: {pinned: true}});
+    store.api.pinnedDocs = async () => [parent];
+    const motions = mockBranchMotion();
+    await store.start();
+    const notebook = view.tree.querySelector(".ct-tree-row");
+    const row = view.tree.querySelector('[data-tree-key="box:/a.sy"]');
+    const arrow = row.querySelector(".ct-tree-arrow");
+    const pin = view.pinnedTree.querySelector(".ct-tree-row");
+    const key = key => row.dispatchEvent(new window.KeyboardEvent("keydown", {key, bubbles: true}));
+    assert.equal(motions.length, 0);
+    row.focus();
+    key("ArrowRight");
+    await new Promise(setImmediate);
+    assert.equal(motions.length, 2);
+    for (const motion of motions) {
+        assert.deepEqual(motion.frames.map(frame => frame.height), ["0px", "32px"]);
+        motion.onfinish();
+    }
+    assert.equal(document.activeElement, row);
+    assert.equal(arrow.title, "折叠");
+    assert.equal(pin.getAttribute("aria-expanded"), "true");
+    key("ArrowLeft");
+    assert.ok(row.nextElementSibling.hasAttribute("inert"));
+    key("ArrowDown");
+    assert.equal(document.activeElement.dataset.treeKey, "box:/b.sy");
+    motions.slice(2).forEach(motion => motion.onfinish());
+    assert.equal(pin.nextElementSibling, null);
+    assert.equal(row.nextElementSibling, null);
+    notebook.querySelector(".ct-tree-arrow").click();
+    assert.deepEqual(motions.at(-1).frames.map(frame => frame.height), ["64px", "0px"]);
+    motions.at(-1).onfinish();
+    assert.equal(notebook.nextElementSibling, null);
+    window.matchMedia = () => ({matches: true});
+    notebook.querySelector(".ct-tree-arrow").click();
+    assert.equal(notebook.nextElementSibling.children.length, 2);
+    assert.equal(motions.length, 5);
+});
+
+test("bookmark subgroups reverse from their visible height and retain the focused arrow", async t => {
+    const bookmarkGroups = [
+        {id: "a", name: "A", parentId: null, docs: []}, {id: "b", name: "B", parentId: "a", docs: []},
+        {id: "c", name: "C", parentId: "b", docs: []},
+    ];
+    const {store, view} = mount(t, {"/": []}, "tab", {bookmarkGroups, treeSections: {bookmarks: true}});
+    await store.start();
+    const motions = mockBranchMotion();
+    view.bookmarkTree.querySelector(".ct-tree-arrow").click();
+    motions[0].onfinish();
+    const arrow = view.bookmarkTree.querySelector('[data-bookmark-drop-group="b"] .ct-tree-arrow');
+    arrow.focus();
+    arrow.click();
+    assert.equal(arrow.getAttribute("aria-expanded"), "true");
+    const list = motions[1].list;
+    list.visibleHeight = 12;
+    arrow.click();
+    assert.deepEqual(motions[2].frames.map(frame => frame.height), ["12px", "0px"]);
+    list.visibleHeight = 5;
+    arrow.click();
+    assert.deepEqual(motions[3].frames.map(frame => frame.height), ["5px", "32px"]);
+    motions[2].onfinish();
+    motions[3].onfinish();
+    assert.equal(document.activeElement, arrow);
+    assert.equal(arrow.title, "折叠子组");
+    assert.ok(list.isConnected && !list.hasAttribute("inert"));
+    arrow.click();
+    store.emit({tree: true});
+    assert.equal(view.branchAnimations.size, 0);
+    assert.equal(view.bookmarkTree.querySelector('[data-bookmark-group="c"]'), null);
+});
+
+test("late branch responses cannot reopen a closed document or replay a pending expansion", async t => {
+    const parent = doc("a", "/a.sy", "A", 1);
+    const {store, view} = mount(t, {"/": [parent]});
+    await store.start();
+    const motions = mockBranchMotion();
+    const row = view.tree.querySelector('[data-tree-key="box:/a.sy"]');
+    const failed = Promise.withResolvers();
+    store.api.children = () => failed.promise;
+    const pending = store.toggle("box", parent.path);
+    assert.equal(row.getAttribute("aria-busy"), "true");
+    await store.toggle("box", parent.path);
+    failed.reject(new Error("stale error"));
+    await pending;
+    assert.equal(store.error, "");
+    assert.equal(row.nextElementSibling, null);
+    assert.equal(row.hasAttribute("aria-busy"), false);
+    const load = Promise.withResolvers();
+    store.api.children = () => load.promise;
+    const first = store.toggle("box", parent.path);
+    await store.toggle("box", parent.path);
+    const last = store.toggle("box", parent.path);
+    load.resolve([doc("b", "/a/b.sy", "B")]);
+    await Promise.all([first, last]);
+    assert.equal(motions.length, 1);
+    assert.equal(row.nextElementSibling.children.length, 1);
+    assert.equal(row.getAttribute("aria-expanded"), "true");
+});
+
+test("collapse all keeps nested rows until the section has finished closing", async t => {
+    const {root, view, store} = mount(t, {"/": [doc("one", "/one.sy", "One")]}, "tab", {expanded: ["box:/"]});
+    await store.start();
+    const list = view.tree;
+    const count = () => list.querySelectorAll(".ct-tree-row").length;
+    assert.equal(count(), 2);
+    Object.defineProperty(list, "offsetHeight", {get: () => list.hidden ? 0 : count() * 32});
+    let motion;
+    list.animate = () => (motion = {cancel() {}});
+    root.querySelector(".ct-collapse").click();
+    assert.equal(store.treeSections.notebooks, false);
+    assert.equal(count(), 2);
+    motion.onfinish();
+    assert.equal(list.hidden, true);
+    assert.equal(count(), 1);
+});
+
 test("the toolbar shows the notebook icon in the breadcrumb and compact title", async t => {
     const notebook = {id: "box", name: "Notebook", icon: "1f4da"};
     const parent = doc("parent", "/parent.sy", "Parent document");
@@ -532,6 +699,173 @@ test("card menus expose rename, confirmed delete action and the native document 
     assert.deepEqual(calls.at(-1), ["native", "target", {x: 41, y: 73}]);
     assert.equal(menu.hidden, true);
     assert.equal(nativeMenuOpened, true);
+});
+
+// SiYuan shares the same menu object between invocations and clears removeCB on reuse.
+function installTreeMenu(view) {
+    const element = document.createElement("div");
+    const list = document.createElement("div");
+    list.className = "b3-menu__items";
+    element.append(list);
+    document.body.append(element);
+    const requests = [];
+    const clicked = [];
+    function makeItem(item) {
+        const node = document.createElement("button");
+        if (item.id) node.dataset.id = item.id;
+        node.className = item.type === "separator" ? "b3-menu__separator" : "b3-menu__item";
+        node.innerHTML = '<svg class="b3-menu__icon"></svg><span class="b3-menu__label">' + (item.label || "") + '</span>';
+        item.bind?.(node);
+        node.disabled = Boolean(item.disabled);
+        if (item.click) node.onclick = () => { if (!item.click()) menu.remove(); };
+        for (const sub of item.submenu || []) node.append(makeItem(sub));
+        return node;
+    }
+    const menu = {
+        element, resetPosition() {},
+        addItem(item) {
+            const node = makeItem(item);
+            list.append(node);
+            return node;
+        },
+        remove() {
+            const release = menu.removeCB;
+            menu.removeCB = menu.data = undefined;
+            release?.();
+            list.replaceChildren();
+        },
+    };
+    window.siyuan = {menus: {menu}, config: {fileTree: {boxDocEnabled: true}}};
+    view.actions.nativeMenu = async (doc, position) => {
+        menu.remove();
+        menu.data = document.body;
+        const request = {doc, position};
+        requests.push(request);
+        await Promise.resolve();
+        if (!menu.data || requests.at(-1) !== request) return false;
+        element.dataset.from = doc.id ? "tree-doc" : "tree-notebook";
+        for (const id of ["copy", "delete", "rename", "unpinDoc", "openDocument"]) {
+            menu.addItem({id, click: () => { clicked.push([id, doc.id]); }});
+        }
+        menu.addItem({id: "plugin", submenu: [{id: "delete", label: "第三方插件"}]});
+        return true;
+    };
+    return {menu, list, requests, clicked, tick: () => new Promise(resolve => setImmediate(resolve))};
+}
+
+test("desktop card menus promote commands once, preserving native callbacks and other plugins", async t => {
+    const entry = {...doc("item", "/item.sy", "目录"), folder: true};
+    const deleted = [];
+    const {view, store, root} = mount(t, {"/": [entry]}, "dock", {
+        bookmarkGroups: [{id: "g", name: "<em>我的收藏</em>", icon: "1f4da", docs: []}],
+    }, {pin() {}, rename() {}, delete: doc => deleted.push(doc.id)});
+    await store.start();
+    store.pinnedDocsSupported = true;
+    const {list, requests, clicked, tick} = installTreeMenu(view);
+    const button = root.querySelector(".ct-card-menu");
+    const show = async () => { button.click(); await tick(); };
+    await show();
+    assert.equal(view.contextMenu.hidden, true);
+    assert.equal(button.getAttribute("aria-expanded"), "true");
+    assert.equal(requests[0].doc.id, "item");
+    assert.ok(list.firstChild.matches(".ct-card-color-picker"));
+    assert.deepEqual([...list.children].slice(1).map(node => node.dataset.id || node.className), [
+        "card-tree-create-child", "card-tree-open-folder-doc", "card-tree-bookmark-add", "unpinDoc",
+        "b3-menu__separator", "copy", "delete", "rename", "plugin",
+    ]);
+    assert.equal(list.querySelector('[data-id="plugin"] [data-id="delete"]').textContent, "第三方插件");
+    list.querySelector('[data-id="rename"]').click();
+    assert.deepEqual(clicked, [["rename", "item"]]);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    await show();
+    list.querySelector(':scope > [data-id="delete"]').click();
+    assert.deepEqual(deleted, []);
+    assert.deepEqual(clicked.at(-1), ["delete", "item"]);
+    await show();
+    list.querySelector('[data-color="blue"]').click();
+    assert.equal(store.documentColor("item"), "blue");
+    await show();
+    const target = list.querySelector('[data-id="card-tree-bookmark-add"] button');
+    assert.equal(target.querySelector(".b3-menu__label").textContent, "<em>我的收藏</em>");
+    assert.equal(target.querySelector(".b3-menu__icon").textContent, "📚");
+    target.click();
+    assert.deepEqual(store.bookmarkGroup("g").docs, ["item"]);
+});
+
+test("notebook root and cover have different native targets, blocks and empty space stay local", async t => {
+    const {view, store, root} = mount(t, {"/": []});
+    await store.start();
+    const {list, requests, tick} = installTreeMenu(view);
+    const rightClick = () => new window.MouseEvent("contextmenu", {bubbles: true, clientX: 12, clientY: 42});
+    root.querySelector(".ct-notebook-tree .ct-tree-row").dispatchEvent(rightClick());
+    await tick();
+    assert.deepEqual(requests[0].position, {x: 12, y: 42});
+    assert.equal(requests[0].doc.id, "");
+    assert.ok(list.querySelector('[data-id="card-tree-create-folder"]'));
+    assert.ok(list.querySelector(':scope > [data-id="delete"]'));
+    assert.equal(list.querySelector('[data-id="card-tree-delete"]'), null);
+    list.querySelector('[data-id="card-tree-notebook-document-menu"]').click();
+    await tick();
+    assert.equal(requests[1].doc.id, "box");
+    assert.equal(list.querySelector(".ct-native-command"), null);
+    view.showContextMenu({id: "b", notebookId: "box", bookmarkReference: "g", bookmarkBlock: true}, rightClick());
+    assert.ok(view.contextMenu.querySelector('[data-menu-action="bookmark-remove"]'));
+    view.showContextMenu(store.selection, rightClick(), null, true);
+    assert.ok(view.contextMenu.querySelector('[data-menu-action="create-folder"]'));
+    assert.equal(requests.length, 2);
+});
+
+test("failed native lookups fall back to the local commands unless canceled", async t => {
+    const {view, store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]});
+    await store.start();
+    const {menu, tick} = installTreeMenu(view);
+    const button = root.querySelector(".ct-card-menu");
+    view.actions.nativeMenu = async () => {
+        menu.data = document.body;
+        await Promise.resolve();
+        menu.remove();
+        return false;
+    };
+    button.click();
+    await tick();
+    assert.equal(view.closeNativeMenu, null);
+    assert.equal(view.contextMenu.hidden, false);
+    view.contextMenu.querySelector('[data-color="green"]').click();
+    assert.equal(store.documentColor("a"), "green");
+    button.click();
+    window.dispatchEvent(new window.Event("pointerdown"));
+    await tick();
+    assert.equal(view.contextMenu.hidden, true);
+    assert.equal(button.getAttribute("aria-expanded"), "false");
+    view.actions.nativeMenu = async () => false;
+    button.click();
+    await tick();
+    assert.equal(view.contextMenu.hidden, false);
+});
+
+test("late menu results cannot affect a different card, Escape or a replacement menu", async t => {
+    const {view, store, root} = mount(t, {"/": [doc("a", "/a.sy", "A"), doc("b", "/b.sy", "B")]});
+    await store.start();
+    const {menu, list, tick, clicked} = installTreeMenu(view);
+    const [a, b] = root.querySelectorAll(".ct-card-menu");
+    a.click();
+    b.click();
+    await tick();
+    assert.equal(list.querySelectorAll(".ct-card-color-picker").length, 1);
+    list.querySelector('[data-id="copy"]').click();
+    assert.deepEqual(clicked, [["copy", "b"]]);
+    a.click();
+    window.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape"}));
+    await tick();
+    assert.equal(list.children.length, 0);
+    assert.equal(view.contextMenu.hidden, true);
+    assert.equal(a.getAttribute("aria-expanded"), "false");
+    b.click();
+    await view.actions.nativeMenu({id: "b"}, {x: 1, y: 2});
+    await tick();
+    assert.equal(list.querySelector(".ct-native-command"), null);
+    assert.ok(list.querySelector('[data-id="delete"]'));
+    assert.equal(menu.removeCB, undefined);
 });
 
 test("card density toggles persistently and updates the card presentation", async t => {

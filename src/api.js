@@ -57,12 +57,18 @@ export class KernelAPI {
         await this.post("/api/filetree/updatePinnedDocs", {ids: [id], action: pinned ? "pin" : "unpin"}, signal);
     }
 
-    async children(notebook, path, signal) {
+    async children(notebook, path, signal, reuse) {
         const data = await this.post("/api/filetree/listDocsByPath", {
             notebook, path, maxListCount: 0, ignoreMaxListHint: true,
         }, signal);
         const files = (data?.files || []).filter(Boolean);
         if (!files.length) return [];
+        // A pure reorder does not need another batch lookup of every folder attribute.
+        if (reuse?.length === files.length) {
+            const previous = new Map(reuse.map(doc => [doc.id, doc]));
+            const ordered = files.map(file => previous.get(file.id));
+            if (ordered.every(Boolean)) return ordered;
+        }
         const ids = files.map(file => file.id);
         // Keep ordinary branches usable on hosts where folder attributes cannot be read.
         const attributes = await this.post("/api/attr/batchGetBlockAttrs", {ids}, signal).catch(error => {

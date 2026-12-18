@@ -96,6 +96,44 @@ test("select prepares first-screen previews before revealing a branch", async ()
     assert.match(store.previews.get(store.previewKey(store.cards[0])).excerpt, /计划摘要/);
 });
 
+test("sort changes keep unrelated caches and defer a closed branch until its next expansion", async () => {
+    const api = fakeAPI();
+    const store = new CardTreeStore(api);
+    await store.start();
+    const root = store.branches.get("box:/");
+    store.branches.set("box:/a.sy", root);
+    store.branches.set("box:/ab.sy", root);
+    store.branches.set("other:/a.sy", root);
+    api.calls.length = 0;
+    await store.refreshTreeOrder("box", "/a.sy");
+    assert.equal(store.branches.has("box:/a.sy"), false);
+    assert.equal(store.branches.get("box:/ab.sy"), root);
+    assert.equal(store.branches.get("other:/a.sy"), root);
+    assert.equal(store.branches.get("box:/"), root);
+    assert.deepEqual(api.calls, []);
+    await store.toggle("box", "/a.sy");
+    assert.deepEqual(api.calls, [["children", "box", "/a.sy"]]);
+    store.dispose();
+});
+
+test("a second sort waits for the first response and leaves the latest kernel order in the cards", async () => {
+    const api = fakeAPI();
+    const store = new CardTreeStore(api);
+    await store.start();
+    const docs = store.cards;
+    const first = Promise.withResolvers();
+    let reads = 0;
+    api.children = async () => ++reads === 1 ? first.promise : docs;
+    const older = store.refreshTreeOrder("box", "/");
+    const latest = store.refreshTreeOrder("box", "/");
+    first.resolve([...docs].reverse());
+    await Promise.all([older, latest]);
+    assert.equal(reads, 2);
+    assert.equal(store.cards, docs);
+    assert.equal(store.branches.get("box:/"), docs);
+    store.dispose();
+});
+
 test("visible card sorting and title filtering are local to the selected branch", async () => {
     const store = new CardTreeStore(fakeAPI(), {}, () => {});
     await store.start();

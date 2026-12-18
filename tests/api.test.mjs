@@ -29,6 +29,24 @@ test("document actions and location use the matching kernel endpoints", async ()
     ]);
 });
 
+test("sorting reuses folder metadata and rereads attributes only if the document set changed", async () => {
+    const api = new KernelAPI();
+    const requests = [];
+    let files = [{id: "b"}, {id: "a"}];
+    api.post = async endpoint => {
+        requests.push(endpoint);
+        return endpoint === "/api/filetree/listDocsByPath" ? {files} : {};
+    };
+    const docs = [{id: "a", folder: true}, {id: "b", folder: false}];
+    const sorted = await api.children("box", "/", undefined, docs);
+    assert.equal(sorted[1], docs[0]);
+    assert.deepEqual(requests, ["/api/filetree/listDocsByPath"]);
+    files = [{id: "b"}, {id: "c"}];
+    const changed = await api.children("box", "/", undefined, docs);
+    assert.equal(changed[1].id, "c");
+    assert.equal(requests.at(-1), "/api/attr/batchGetBlockAttrs");
+});
+
 test("folder metadata shares Folio's attribute and ordinary branches survive a read failure", async () => {
     const requests = [];
     let unavailable = false;

@@ -149,6 +149,42 @@ test("docks use the frontend layout and update their own font size immediately",
     }
 });
 
+test("tree row spacing updates both views, validates input and survives a reload", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const field = host => host.setting.items.find(item => item.title === "文档树行间距").createActionElement();
+    const input = field(plugin);
+    assert.equal(input.value, "0");
+    assert.deepEqual([input.min, input.max, input.step], ["-8", "16", "1"]);
+    const roots = ["tab", "dock"].map(host => {
+        const root = dom.window.document.createElement("div");
+        plugin.mount(root, host);
+        return root;
+    });
+    const change = value => {
+        input.value = value;
+        input.dispatchEvent(new dom.window.Event("change"));
+    };
+    const spacing = root => root.style.getPropertyValue("--ct-tree-row-spacing");
+    assert.deepEqual(roots.map(spacing), ["0px", "0px"]);
+    for (const value of ["16", "0", "-8", "-4"]) {
+        change(value);
+        assert.deepEqual(roots.map(spacing), [value + "px", value + "px"]);
+    }
+    for (const invalid of ["", "-9", "17", "1.5"]) {
+        change(invalid);
+        assert.equal(input.value, "-4");
+    }
+    await plugin.flushSettings();
+    const settings = calls.saved.at(-1).data;
+    assert.equal(settings.treeRowSpacing, -4);
+    const restored = await pluginFor("mobile", settings);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    assert.equal(field(restored.plugin).value, "-4");
+    restored.plugin.openWorkspace();
+    assert.equal(spacing(restored.calls.dialogs[0].root), "-4px");
+});
+
 test("recent document settings control the sidebar sort, title and displayed count", async t => {
     const {plugin, calls, dom} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -723,6 +759,66 @@ test("a late sync read cannot replace a newer local bookmark edit", async t => {
     await plugin.flushSettings();
     assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["old", "local"]);
     assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);
+});
+
+test("native sort notifications move only the affected rows in both trees without resetting scroll, focus or cards", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {treeSections: {pinned: true}, expanded: ["box:/", "box:/a.sy", "box:/a/x.sy"]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {document} = dom.window;
+    const {store} = plugin;
+    const doc = (id, path, subFileCount = 0) => ({id, title: id, notebookId: "box", path, subFileCount});
+    const a = doc("a", "/a.sy", 2);
+    const branches = {
+        "/": [a, doc("b", "/b.sy")],
+        "/a.sy": [doc("x", "/a/x.sy", 2), doc("y", "/a/y.sy")],
+        "/a/x.sy": [doc("one", "/a/x/one.sy"), doc("two", "/a/x/two.sy")],
+    };
+    const reads = [];
+    store.start = Object.getPrototypeOf(store).start.bind(store);
+    store.api.notebooks = async () => [{id: "box", name: "Notebook"}];
+    store.api.children = async (_, path) => { reads.push(path); return branches[path].slice(); };
+    store.api.preview = async () => ({content: "preview"});
+    store.api.pinnedDocs = async () => [a];
+    store.api.recentDocs = async () => [];
+    const root = document.body.appendChild(document.createElement("div"));
+    plugin.mount(root, "tab");
+    await plugin.storeStartPromise;
+    await store.select(store.documentSelection(a));
+    const scroller = root.querySelector(".ct-sidebar-scroll");
+    const tree = root.querySelector(".ct-notebook-tree");
+    const other = tree.querySelector('[data-tree-key="box:/b.sy"]');
+    const focused = tree.querySelector('[data-tree-key="box:/a/x/one.sy"]');
+    const pin = root.querySelector('[data-tree-key="pin:a:box:/a.sy"]');
+    const parent = tree.querySelector('[data-tree-key="box:/a.sy"]');
+    const order = row => [...row.nextElementSibling.children].map(item => item.querySelector(".ct-tree-text").textContent);
+    const cards = () => [...root.querySelectorAll(".ct-card")].map(item => item.dataset.docId);
+    const expanded = [...store.expanded];
+    focused.focus();
+    scroller.scrollTop = 525;
+    reads.length = 0;
+    branches["/a.sy"].reverse();
+    branches["/a/x.sy"].reverse();
+    await plugin.onWS({detail: {cmd: "docSortModeChanged", data: {scope: "document", box: "box", path: a.path, sortMode: 1}}});
+    assert.deepEqual(reads, ["/a.sy", "/a/x.sy"]);
+    assert.deepEqual(order(parent), ["y", "x"]);
+    assert.deepEqual(order(pin), ["y", "x"]);
+    assert.deepEqual(order(tree.querySelector('[data-tree-key="box:/a/x.sy"]')), ["two", "one"]);
+    assert.deepEqual(cards(), ["y", "x"]);
+    assert.ok(other.isConnected && parent.isConnected && pin.isConnected);
+    assert.equal(document.activeElement, focused);
+    assert.deepEqual([...store.expanded], expanded);
+    assert.equal(scroller.scrollTop, 525);
+    assert.equal(plugin.refreshTimer, undefined);
+
+    reads.length = 0;
+    branches["/a.sy"].reverse();
+    await plugin.onWS({detail: {cmd: "filetreeSortChanged", data: {notebook: "box", parentPath: "/a"}}});
+    assert.deepEqual(reads, ["/a.sy"]);
+    assert.deepEqual(order(parent), ["x", "y"]);
+    assert.deepEqual(cards(), ["x", "y"]);
+    store.setSort("title");
+    assert.ok(parent.isConnected && focused.isConnected);
+    assert.equal(scroller.scrollTop, 525);
 });
 
 test("SiYuan's locked notebook switch updates mounted trees and only the native tree handles unlock", async t => {

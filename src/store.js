@@ -7,6 +7,8 @@ export const MIN_CARD_HEIGHT = 100;
 export const MAX_CARD_HEIGHT = 640;
 export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 18;
+export const MIN_TREE_ROW_SPACING = -8;
+export const MAX_TREE_ROW_SPACING = 16;
 export const CARD_TITLE_LINES = ["auto", "1", "2", "3"];
 export const BOOKMARK_COLORS = {red: "红色", orange: "橙色", green: "绿色", blue: "蓝色", purple: "紫色"};
 export const RECENT_DOC_LABELS = {viewedAt: "最近浏览", updated: "最近修改"};
@@ -33,6 +35,11 @@ function normalizeFontSize(value, fallback) {
     const number = Number(value);
     if (!Number.isInteger(number) || number < MIN_FONT_SIZE || number > MAX_FONT_SIZE) return fallback;
     return number;
+}
+
+function normalizeTreeRowSpacing(value, fallback = 0) {
+    const px = typeof value === "string" && value.trim() ? Number(value) : value;
+    return Number.isInteger(px) && px >= MIN_TREE_ROW_SPACING && px <= MAX_TREE_ROW_SPACING ? px : fallback;
 }
 
 function normalizeRecentDocCount(value, fallback = DEFAULT_RECENT_DOC_COUNT) {
@@ -67,6 +74,7 @@ export class CardTreeStore {
             : []);
         this.activeBookmarkGroupId = this.bookmarkGroup(settings.activeBookmarkGroupId)?.id ?? null;
         this.treeVisibility = {...settings.treeVisibility};
+        this.treeRowSpacing = normalizeTreeRowSpacing(settings.treeRowSpacing);
         this.documentColors = {...settings.documentColors};
         this.pinnedDocs = [];
         this.recentDocs = [];
@@ -147,6 +155,7 @@ export class CardTreeStore {
             expandedBookmarkGroups: [...this.expandedBookmarkGroups],
             activeBookmarkGroupId: this.activeBookmarkGroupId,
             treeVisibility: {...this.treeVisibility},
+            treeRowSpacing: this.treeRowSpacing,
             documentColors: this.documentColors,
             recentSort: this.recentSort,
             recentDocCount: this.recentDocCount,
@@ -269,13 +278,14 @@ export class CardTreeStore {
         return {notebookId: doc.notebookId, path: doc.path, title: doc.title || doc.name, id: doc.id};
     }
 
-    async loadBranch(notebookId, path, retry = false) {
+    async loadBranch(notebookId, path, mode = "cached") {
         if (!this.notebooks.some(item => item.id === notebookId)) return [];
         const key = documentKey(notebookId, path);
-        if (!retry && this.branches.has(key)) return this.branches.get(key);
+        if (mode === "cached" && this.branches.has(key)) return this.branches.get(key);
         if (this.branchRequests.has(key)) return this.branchRequests.get(key);
         const signal = this.controller.signal;
-        const request = this.api.children(notebookId, path, signal).then(docs => {
+        const reuse = mode === "reorder" ? this.branches.get(key) : undefined;
+        const request = this.api.children(notebookId, path, signal, reuse).then(docs => {
             if (this.disposed || signal.aborted) return [];
             this.branches.set(key, docs);
             docs.forEach(doc => this.documents.set(documentKey(notebookId, doc.path), doc));
@@ -324,7 +334,7 @@ export class CardTreeStore {
                 if (!this.branches.has(ancestorKey)) missing.push(path);
             }
         }
-        this.cards = docs || [];
+        this.cards = this.branches.get(key) || docs || [];
         this.error = error;
         this.loading = false;
         this.save();
@@ -436,7 +446,7 @@ export class CardTreeStore {
         if (this.expandedBookmarkGroups.has(id)) this.expandedBookmarkGroups.delete(id);
         else this.expandedBookmarkGroups.add(id);
         this.save();
-        this.emit({bookmarkTree: true});
+        this.emit({bookmarkBranch: id});
     }
 
     createBookmarkGroup(name, parentId = null) {
@@ -615,15 +625,56 @@ export class CardTreeStore {
         if (this.expanded.has(key)) this.expanded.delete(key);
         else {
             this.expanded.add(key);
-            try { await this.loadBranch(notebookId, path); }
-            catch (error) {
-                if (this.disposed) return;
-                this.expanded.delete(key);
-                this.error = error.message;
+            if (!this.branches.has(key)) {
+                const {signal} = this.controller;
+                this.emit({treeBranch: key}); // Rotate the arrow while the first load is pending.
+                let failure;
+                try { await this.loadBranch(notebookId, path); }
+                catch (error) { failure = error; }
+                if (signal.aborted || !this.expanded.has(key)) return;
+                if (failure) {
+                    this.expanded.delete(key);
+                    this.error = failure.message;
+                }
             }
         }
         this.save();
-        this.emit({tree: true});
+        this.emit({treeBranch: key});
+    }
+
+    async refreshTreeOrder(box, parent, recursive = true) {
+        const {signal} = this.controller;
+        const keys = new Set([...this.branches.keys(), ...this.branchRequests.keys()]);
+        for (const key of keys) {
+            if (signal.aborted) return;
+            const separator = key.indexOf(":");
+            const notebookId = key.slice(0, separator);
+            const path = key.slice(separator + 1);
+            if (box && box !== notebookId) continue;
+            // A sort mode is inherited by descendants. A manual drag only reorders siblings.
+            const affected = recursive ? parent === "/" || this.isPathWithin(path, parent) : path === parent;
+            if (!affected) continue;
+            const selected = doc => doc?.notebookId === notebookId && doc.path === path;
+            try {
+                // A load already in flight may still contain the preceding order.
+                if (this.branchRequests.has(key)) await this.branchRequests.get(key);
+                if (signal.aborted) return;
+                const previous = this.branches.get(key);
+                if (!previous || previous.length < 2) continue;
+                if (!this.expanded.has(key) && !selected(this.selection) && !selected(this.pendingSelection)) {
+                    this.branches.delete(key);
+                    continue;
+                }
+                const docs = await this.loadBranch(notebookId, path, "reorder");
+                if (signal.aborted) return;
+                if (docs.length === previous.length && docs.every((doc, i) => doc.id === previous[i].id)) continue;
+                const cards = selected(this.selection);
+                if (cards) this.cards = docs;
+                this.emit({treeOrder: key, cards});
+            } catch (error) {
+                if (!signal.aborted) console.warn("[card-tree] Could not refresh document order", error);
+            }
+        }
     }
 
     async loadExpanded() {
@@ -709,7 +760,7 @@ export class CardTreeStore {
         }
         const branchKey = documentKey(doc.notebookId, doc.path);
         this.branches.delete(branchKey);
-        const children = await this.loadBranch(doc.notebookId, doc.path, true);
+        const children = await this.loadBranch(doc.notebookId, doc.path, "reload");
         const created = children.find(item => item.id === id);
         if (created && folder && !folderError) created.folder = true;
         const parent = this.documents.get(branchKey);
@@ -770,6 +821,14 @@ export class CardTreeStore {
     setCardBorder(enabled, color) {
         this.cardBorderEnabled = Boolean(enabled);
         this.cardBorderColor = normalizeBorderColor(color);
+        this.save();
+        this.emit({settings: true});
+    }
+
+    setTreeRowSpacing(value) {
+        const spacing = normalizeTreeRowSpacing(value, this.treeRowSpacing);
+        if (spacing === this.treeRowSpacing) return;
+        this.treeRowSpacing = spacing;
         this.save();
         this.emit({settings: true});
     }
@@ -839,14 +898,14 @@ export class CardTreeStore {
         this.expanded.add(documentKey(targetNotebookId, "/"));
         let branchPath = "/";
         for (const ancestorPath of ancestors) {
-            const docs = await this.loadBranch(targetNotebookId, branchPath, true);
+            const docs = await this.loadBranch(targetNotebookId, branchPath, "reload");
             const ancestor = docs.find(doc => doc.path === ancestorPath);
             if (!ancestor) return null;
             this.expanded.add(documentKey(targetNotebookId, ancestor.path));
             branchPath = ancestor.path;
         }
 
-        const siblings = await this.loadBranch(targetNotebookId, targetParentPath, true);
+        const siblings = await this.loadBranch(targetNotebookId, targetParentPath, "reload");
         const target = siblings.find(doc => doc.id === id);
         if (!target) return null;
         const parent = targetParentPath === "/" ? null : this.documents.get(documentKey(targetNotebookId, targetParentPath));
