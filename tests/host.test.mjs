@@ -7,7 +7,7 @@ import {JSDOM} from "jsdom";
 const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: false, format: "cjs", external: ["siyuan"]});
 
 async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
-    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], emojiPickers: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
     let allEditors = [];
     let storedSettings = settings;
@@ -63,7 +63,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         },
         openMobileFileById: (app, id, action, scrollPosition) => calls.documents.push({host: "mobile", id,
             ...(action && {action, scrollPosition})}),
-        showMessage() {},
+        showMessage(message, duration, type) { calls.messages.push({message, type}); },
     };
     const context = vm.createContext({
         module: {exports: {}}, require: () => siyuan,
@@ -86,7 +86,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     };
     await plugin.onload();
     plugin.store.start = () => {};
-    return {plugin, calls, dom, setActiveEditor: value => { activeEditor = value; },
+    return {plugin, calls, dom, setFetch: fetch => { context.fetch = fetch; }, setActiveEditor: value => { activeEditor = value; },
         setAllEditors: value => { allEditors = value; }, setStoredSettings: value => { storedSettings = value; }};
 }
 
@@ -289,6 +289,41 @@ test("current-document locate, rename, delete confirmation and native-menu actio
         assert.equal(item.notebookId, "box");
         assert.equal(item.id, expectedId);
     }
+});
+
+test("the mobile delete menu honors a later fetch guard and closes quietly on cancellation", async t => {
+    const {plugin, calls, dom, setFetch} = await pluginFor("mobile");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.openWorkspace();
+    const root = calls.dialogs[0].root;
+    const view = plugin.views.get(root);
+    const doc = {id: "note", notebookId: "box", path: "/note.sy", title: "文档"};
+    const confirmDeletion = () => {
+        view.showContextMenu(doc, new dom.window.MouseEvent("contextmenu"));
+        root.querySelector('[data-menu-action="delete"]').click();
+        return calls.confirmations.at(-1)[2]();
+    };
+    const requests = [];
+    let refreshes = 0;
+    plugin.store.refresh = async () => { refreshes++; };
+    setFetch(async (url, options) => {
+        requests.push([url, JSON.parse(options.body)]);
+        throw new dom.window.DOMException("Canceled", "AbortError");
+    });
+    assert.equal(await confirmDeletion(), undefined);
+    assert.deepEqual(requests, [["/api/filetree/removeDoc", {notebook: "box", path: "/note.sy"}]]);
+    assert.equal(refreshes, 0);
+    assert.deepEqual(calls.messages, []);
+
+    setFetch(async () => { throw new Error("Offline"); });
+    assert.equal(await confirmDeletion(), false);
+    assert.deepEqual(calls.messages, [{message: "删除失败：Offline", type: "error"}]);
+    assert.equal(refreshes, 0);
+
+    setFetch(async () => ({ok: true, json: async () => ({code: 0, data: null})}));
+    await confirmDeletion();
+    assert.equal(refreshes, 1);
+    assert.deepEqual(calls.messages.at(-1), {message: "文档已删除", type: "info"});
 });
 
 test("document operations remain available on hosts without the native menu API", async t => {

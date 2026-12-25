@@ -3,16 +3,19 @@ import {documentIdFromPath} from "./bookmark-input.js";
 const FOLDER_ATTRIBUTE = "custom-nn-folder";
 
 export class KernelAPI {
-    constructor(fetcher = globalThis.fetch.bind(globalThis)) {
+    // Other plugins may install or remove request handlers after we load.
+    constructor(fetcher = (...args) => globalThis.fetch(...args)) {
         this.fetcher = fetcher;
     }
 
-    async post(endpoint, body, signal) {
+    async post(endpoint, body, signal, {timeoutMs = 20000} = {}) {
         const controller = new AbortController();
         const abort = () => controller.abort(signal.reason);
         if (signal?.aborted) abort();
         else signal?.addEventListener("abort", abort, {once: true});
-        const timeout = setTimeout(() => controller.abort(new Error("请求超时，请重试")), 20000);
+        const timeout = timeoutMs > 0
+            ? setTimeout(() => controller.abort(new Error("请求超时，请重试")), timeoutMs)
+            : undefined;
         try {
             const response = await this.fetcher(endpoint, {
                 method: "POST",
@@ -144,6 +147,7 @@ export class KernelAPI {
     }
 
     async removeDoc(notebook, path, signal) {
-        return this.post("/api/filetree/removeDoc", {notebook, path}, signal);
+        // A deletion guard can pause the request while the user chooses what to keep.
+        return this.post("/api/filetree/removeDoc", {notebook, path}, signal, {timeoutMs: 0});
     }
 }

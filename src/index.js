@@ -464,9 +464,10 @@ export default class CardTreePlugin extends Plugin {
             `确定删除「${title.innerHTML}」及其所有子文档吗？`,
             async () => {
                 try {
-                    await this.store.deleteDocument(doc);
+                    if (!await this.store.deleteDocument(doc)) return;
                     showMessage("文档已删除", 2500, "info");
                 } catch (error) {
+                    if (error?.name === "AbortError") return;
                     showMessage("删除失败：" + error.message, 5000, "error");
                     return false;
                 }

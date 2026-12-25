@@ -29,6 +29,22 @@ test("document actions and location use the matching kernel endpoints", async ()
     ]);
 });
 
+test("deletion can wait for an interactive confirmation, while other requests still time out", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const api = new KernelAPI(async (endpoint, {signal}) => {
+        await Promise.resolve();
+        t.mock.timers.tick(25000);
+        signal.throwIfAborted();
+        return {ok: true, json: async () => ({code: 0, data: null})};
+    });
+    await api.removeDoc("box", "/note.sy");
+    await assert.rejects(api.renameDoc("box", "/note.sy", "Renamed"), /请求超时/);
+    const controller = new AbortController();
+    const pending = api.removeDoc("box", "/note.sy", controller.signal);
+    controller.abort();
+    await assert.rejects(pending, {name: "AbortError"});
+});
+
 test("sorting reuses folder metadata and rereads attributes only if the document set changed", async () => {
     const api = new KernelAPI();
     const requests = [];
