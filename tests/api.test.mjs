@@ -15,6 +15,7 @@ test("document actions and location use the matching kernel endpoints", async ()
     await api.removeDoc("box", "/note.sy");
     await api.updatePinnedDoc("doc-id", true);
     await api.updatePinnedDoc("doc-id", false);
+    await api.openNotebook("closed-box");
     await api.recentDocs(undefined, "updated");
     await api.recentDocs(undefined, "invalid");
 
@@ -24,6 +25,7 @@ test("document actions and location use the matching kernel endpoints", async ()
         {endpoint: "/api/filetree/removeDoc", body: {notebook: "box", path: "/note.sy"}},
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "pin"}},
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "unpin"}},
+        {endpoint: "/api/notebook/openNotebook", body: {notebook: "closed-box"}},
         {endpoint: "/api/storage/getRecentDocs", body: {sortBy: "updated"}},
         {endpoint: "/api/storage/getRecentDocs", body: {sortBy: "viewedAt"}},
     ]);

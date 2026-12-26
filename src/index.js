@@ -1,6 +1,6 @@
 import {Plugin, Setting, Dialog, confirm, getActiveEditor, getAllEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
-import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT} from "./store.js";
+import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
@@ -37,31 +37,34 @@ export default class CardTreePlugin extends Plugin {
         this.hoverPreview.setEnabled(!this.mobile && this.store.hoverPreviewEnabled);
         this.cardHeightDrafts = {cardHeight: this.store.cardHeight, compactCardHeight: this.store.compactCardHeight};
         this.setting = new Setting({
-            width: this.mobile ? "92vw" : "560px",
-            height: this.mobile ? "80vh" : "460px",
+            width: this.mobile ? "94vw" : "720px",
+            height: this.mobile ? "84vh" : "620px",
             confirmCallback: () => {
                 this.store.setCardHeight(this.cardHeightDrafts.cardHeight);
                 this.store.setCardHeight(this.cardHeightDrafts.compactCardHeight, true);
             },
         });
-        this.setting.addItem({
-            title: "文档树悬停内容预览",
-            description: "在原生文档信息提示中显示正文摘要和首张本地图片。默认开启，仅桌面鼠标悬停生效。",
+        const addSwitch = (title, description, checked, onChange, disabled = false) => this.setting.addItem({
+            title, description,
             createActionElement: () => {
                 const input = document.createElement("input");
                 input.className = "b3-switch";
                 input.type = "checkbox";
                 input.setAttribute("role", "switch");
-                input.setAttribute("aria-label", "文档树悬停内容预览");
-                input.checked = this.store.hoverPreviewEnabled;
-                input.disabled = this.mobile;
-                input.addEventListener("change", () => {
-                    this.store.setHoverPreviewEnabled(input.checked);
-                    this.hoverPreview.setEnabled(!this.mobile && input.checked);
-                });
+                input.setAttribute("aria-label", title);
+                input.checked = checked();
+                input.disabled = disabled;
+                input.addEventListener("change", () => onChange(input.checked));
                 return input;
             },
         });
+        addSwitch("文档树悬停内容预览", "在原生文档信息提示中显示正文摘要和首张本地图片。默认开启，仅桌面鼠标悬停生效。",
+            () => this.store.hoverPreviewEnabled, enabled => {
+                this.store.setHoverPreviewEnabled(enabled);
+                this.hoverPreview.setEnabled(!this.mobile && enabled);
+            }, this.mobile);
+        addSwitch("文档树自动跟随展开", "浏览卡片时，自动展开文档树中的上级路径并滚动到当前层级。默认关闭，仍可手动定位。",
+            () => this.store.autoExpandTree, enabled => this.store.setAutoExpandTree(enabled));
         const heightRange = `范围 ${MIN_CARD_HEIGHT}–${MAX_CARD_HEIGHT} px。`;
         for (const [key, title, description] of [
             ["cardHeight", "卡片高度上限", "适用于桌面工作台和宽停靠面板。网格中每行按内容调整高度，超出上限的摘要会截短。"],
@@ -147,6 +150,63 @@ export default class CardTreePlugin extends Plugin {
             },
         });
         this.setting.addItem({
+            title: "侧栏分区",
+            description: "调整置顶、最近、书签、笔记本的显示状态和顺序。",
+            createActionElement: () => {
+                const controls = document.createElement("div");
+                controls.className = "ct-tree-section-settings";
+                const rows = new Map();
+                const sync = () => {
+                    const order = this.store.treeSectionOrder;
+                    for (const [name, row] of rows) {
+                        row.querySelector("select").value = String(order.indexOf(name) + 1);
+                        row.querySelector("input").checked = this.store.treeSectionVisibility[name];
+                    }
+                };
+                const updateOrder = (name, value) => {
+                    const next = [...this.store.treeSectionOrder];
+                    const from = next.indexOf(name);
+                    const to = Math.max(0, Math.min(next.length - 1, Number(value) - 1));
+                    if (from !== to) [next[from], next[to]] = [next[to], next[from]];
+                    this.store.setTreeSectionPreferences(next, this.store.treeSectionVisibility);
+                    sync();
+                };
+                for (const name of TREE_SECTION_ORDER) {
+                    const row = document.createElement("label");
+                    row.className = "ct-tree-section-setting-row";
+                    const title = document.createElement("span");
+                    title.textContent = TREE_SECTION_LABELS[name];
+                    const order = document.createElement("select");
+                    order.className = "b3-select";
+                    order.setAttribute("aria-label", TREE_SECTION_LABELS[name] + "顺序");
+                    for (let index = 1; index <= TREE_SECTION_ORDER.length; index++) {
+                        const option = document.createElement("option");
+                        option.value = String(index);
+                        option.textContent = String(index);
+                        order.append(option);
+                    }
+                    order.addEventListener("change", () => updateOrder(name, order.value));
+                    const visible = document.createElement("input");
+                    visible.className = "b3-switch";
+                    visible.type = "checkbox";
+                    visible.setAttribute("role", "switch");
+                    visible.setAttribute("aria-label", "显示" + TREE_SECTION_LABELS[name]);
+                    visible.addEventListener("change", () => {
+                        this.store.setTreeSectionPreferences(this.store.treeSectionOrder, {
+                            ...this.store.treeSectionVisibility,
+                            [name]: visible.checked,
+                        });
+                        sync();
+                    });
+                    row.append(title, order, visible);
+                    rows.set(name, row);
+                    controls.append(row);
+                }
+                sync();
+                return controls;
+            },
+        });
+        this.setting.addItem({
             title: "文档树行间距",
             description: `在默认行高上增减像素（${MIN_TREE_ROW_SPACING} 至 +${MAX_TREE_ROW_SPACING} px）。负值更紧凑，正值更宽松，0 恢复默认。`,
             createActionElement: () => {
@@ -227,8 +287,7 @@ export default class CardTreePlugin extends Plugin {
         this.onNativeClick = event => {
             if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !this.views.size) return;
             const selection = nativeTreeSelection(event.target);
-            // Dock and workspace share one selection. Only pause native tree clicks.
-            if (selection && ![...this.views.values()].some(view => view.followLocked)) this.store.select(selection);
+            if (selection) this.store.select(selection);
         };
         this.onWS = event => {
             if (this.disposed) return;
@@ -334,6 +393,8 @@ export default class CardTreePlugin extends Plugin {
                 position,
                 items: [{notebookId: doc.notebookId, id: doc.id || undefined}],
             }) : undefined,
+            rebuildIndex: () => this.rebuildDataIndex(),
+            createNotebook: () => this.createNotebook(),
         }, host, this.mobile);
         this.views.set(root, view);
         this.storeStartPromise ||= this.store.start();
@@ -368,7 +429,9 @@ export default class CardTreePlugin extends Plugin {
 
     async locateCurrentDocument(view) {
         const protyle = getActiveEditor(false)?.protyle;
-        const target = {id: protyle?.block?.rootID, notebookId: protyle?.notebookId};
+        const treeOnly = view?.narrowView && view.treeVisible;
+        const target = {id: protyle?.block?.rootID, notebookId: protyle?.notebookId, treeOnly};
+        if (treeOnly && !target.id) target.id = this.currentBookmarkDocumentId();
         if (!target.id) {
             showMessage("当前没有打开的文档", 2500, "info");
             return;
@@ -385,15 +448,53 @@ export default class CardTreePlugin extends Plugin {
     async revealDocument(target, view) {
         try {
             await (this.storeStartPromise || this.store.start());
-            const doc = await this.store.locateDocument(target.id, target.notebookId);
+            const doc = await this.store.locateDocument(target.id, target.notebookId, {treeOnly: target.treeOnly});
             if (!doc) {
                 showMessage("当前文档不在已打开或已解锁的笔记本中", 3500, "info");
                 return;
             }
-            view?.focusCard(doc);
+            if (target.treeOnly) view.focusTreeDocument(doc);
+            else view?.focusCard(doc);
         } catch (error) {
             showMessage("定位当前文档失败：" + error.message, 5000, "error");
         }
+    }
+
+    async rebuildDataIndex() {
+        if (this.disposed) return;
+        try {
+            await this.store.api.rebuildDataIndex(this.store.controller.signal);
+            if (!this.disposed) {
+                await this.store.refresh();
+                showMessage("索引已重建", 2500, "info");
+            }
+        } catch (error) {
+            if (!this.disposed && error?.name !== "AbortError") showMessage("重建索引失败：" + error.message, 5000, "error");
+        }
+    }
+
+    createNotebook() {
+        let pending = false;
+        openInputDialog({
+            title: "新建笔记本",
+            placeholder: "输入笔记本名称",
+            confirmText: "创建",
+            onConfirm: async (value, dialog) => {
+                const name = String(value || "").trim();
+                if (pending || !name || this.disposed) return;
+                pending = true;
+                try {
+                    await this.store.api.createNotebook(name, this.store.controller.signal);
+                    dialog.destroy();
+                    await this.store.refresh();
+                    showMessage("笔记本已创建", 2500, "info");
+                } catch (error) {
+                    if (!this.disposed && error?.name !== "AbortError") showMessage("新建笔记本失败：" + error.message, 5000, "error");
+                } finally {
+                    pending = false;
+                }
+            },
+        });
     }
 
     addBlockBookmarkMenu({menu, blockElements} = {}) {

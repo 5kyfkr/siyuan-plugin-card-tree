@@ -15,6 +15,7 @@ const contextIcons = {
     "bookmark-add-document": "file-plus", "bookmark-add-clipboard": "clipboard",
     "bookmark-move-item": "arrow-square-out",
     "bookmark-delete": "trash", pin: "push-pin", unpin: "push-pin-slash", rename: "pencil-simple", delete: "trash",
+    "rebuild-index": "arrows-clockwise", "create-notebook": "folder-plus",
     "native-menu": "list-dashes", "notebook-document-menu": "file-text",
 };
 
@@ -127,9 +128,9 @@ export class CardTreeView {
         this.compactLayout = false;
         this.cardNodes = new Map();
         this.returnPositions = new Map();
-        this.followLocked = false;
         this.destroyed = false;
         this.root.classList.add("ct-workspace");
+        this.root.classList.add("ct-arke");
         this.root.dataset.host = host;
         this.applyAppearance();
         this.root.innerHTML = `
@@ -146,7 +147,6 @@ export class CardTreeView {
                 </div>
                 <button type="button" class="ct-button ct-locate-current" aria-label="定位当前文档" title="定位当前文档"><svg aria-hidden="true"><use href="#iconFocus"></use></svg></button>
                 <button type="button" class="ct-button ct-density-toggle" aria-label="切换卡片密度" title="切换卡片密度" aria-pressed="false">${menuIcon("sliders-horizontal-regular")}</button>
-                <button type="button" class="ct-button ct-lock-indicator" aria-label="取消锁定本层" title="已锁定本层，点击解除" hidden>${menuIcon("lock-simple-regular")}</button>
                 <button type="button" class="ct-button ct-search-toggle" aria-label="筛选本层笔记" title="筛选本层笔记" aria-expanded="false"><svg aria-hidden="true"><use href="#iconSearch"></use></svg></button>
                 <div class="ct-mobile-options">
                     <button type="button" class="ct-button ct-more-toggle" aria-label="更多" title="更多" aria-expanded="false">${menuIcon("dots-three-regular")}</button>
@@ -155,7 +155,6 @@ export class CardTreeView {
                         <button type="button" class="ct-mobile-option ct-create-document" hidden>${menuIcon("file-plus")}<span>新建文档</span><small></small></button>
                         <button type="button" class="ct-mobile-option ct-create-folder" hidden>${menuIcon("folder-plus")}新建文件夹文档</button>
                         <button type="button" class="ct-mobile-option ct-add-bookmark-document" hidden>${menuIcon("file-plus")}添加文档</button>
-                        <button type="button" class="ct-mobile-option ct-lock-toggle" hidden></button>
                         <button type="button" class="ct-mobile-option ct-locate-current-mobile">${menuIcon("crosshair")}定位当前文档</button>
                         <button type="button" class="ct-mobile-option ct-expand-workspace">${menuIcon("arrow-square-out")}在工作台打开</button>
                         <div class="ct-tree-options" hidden>
@@ -179,6 +178,8 @@ export class CardTreeView {
                                 ${Object.entries(CARD_GROUP_LABELS).map(([mode, label]) => `<option value="${mode}">${label}</option>`).join("")}
                             </select></label>
                         </div>
+                        <button type="button" class="ct-mobile-option ct-create-notebook">${menuIcon("folder-plus")}新建笔记本</button>
+                        <button type="button" class="ct-mobile-option ct-rebuild-index">${menuIcon("arrows-clockwise")}重建索引</button>
                         <button type="button" class="ct-mobile-option ct-refresh">${menuIcon("arrows-clockwise")}刷新文档和摘要</button>
                     </div>
                 </div>
@@ -187,20 +188,29 @@ export class CardTreeView {
                 <nav class="ct-tree-pane" aria-label="笔记本和文档树">
                     <div class="ct-scroll-area">
                         <div class="ct-tree-scroll ct-sidebar-scroll" tabindex="0" role="region" aria-label="侧栏滚动区域">
-                            <section class="ct-tree-section ct-recent" hidden>
-                                <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconHistory"></use></svg><span class="ct-recent-title"></span></button>
-                                <ul class="ct-tree ct-tree-section-content ct-recent-list"></ul>
-                            </section>
                             <section class="ct-tree-section ct-pinned" hidden>
-                                <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconPin"></use></svg>置顶文档</button>
+                                <div class="ct-tree-heading">
+                                    <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconPin"></use></svg><span class="ct-tree-section-label">置顶文档</span></button>
+                                    <button type="button" class="ct-button ct-pinned-layout"></button>
+                                </div>
                                 <ul class="ct-tree ct-tree-section-content ct-pinned-tree" role="tree" aria-label="置顶文档"></ul>
                             </section>
+                            <section class="ct-tree-section ct-recent" hidden>
+                                <div class="ct-tree-heading">
+                                    <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconHistory"></use></svg><span class="ct-tree-section-label ct-recent-title"></span></button>
+                                    <button type="button" class="ct-button ct-arke-recent-sort">${menuIcon("arrows-down-up")}</button>
+                                </div>
+                                <ul class="ct-tree ct-tree-section-content ct-recent-list"></ul>
+                            </section>
                             <section class="ct-tree-section ct-bookmarks">
-                                <div class="ct-tree-heading"><button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconBookmark"></use></svg>书签</button><button type="button" class="ct-button ct-bookmark-add" title="新建书签组" aria-label="新建书签组"><svg aria-hidden="true"><use href="#iconAdd"></use></svg></button></div>
+                                <div class="ct-tree-heading"><button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconBookmark"></use></svg><span class="ct-tree-section-label">书签</span></button><button type="button" class="ct-button ct-bookmark-add" title="新建书签组" aria-label="新建书签组"><svg aria-hidden="true"><use href="#iconAdd"></use></svg></button></div>
                                 <ul class="ct-tree ct-tree-section-content ct-bookmark-tree" aria-label="书签组"></ul>
                             </section>
                             <section class="ct-tree-section ct-notebooks">
-                                <div class="ct-tree-heading"><button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconFilesRoot"></use></svg>笔记本</button><button type="button" class="ct-button ct-collapse" title="折叠全部" aria-label="折叠全部"><svg aria-hidden="true"><use href="#iconContract"></use></svg></button></div>
+                                <div class="ct-tree-heading">
+                                    <button type="button" class="ct-tree-section-toggle"><svg aria-hidden="true"><use href="#iconFilesRoot"></use></svg><span class="ct-tree-section-label">笔记本</span></button>
+                                    <button type="button" class="ct-button ct-collapse"></button>
+                                </div>
                                 <ul class="ct-tree ct-tree-section-content ct-notebook-tree" role="tree" aria-label="文档树"></ul>
                             </section>
                         </div>
@@ -224,12 +234,14 @@ export class CardTreeView {
             </div>`;
         this.treePane = root.querySelector(".ct-tree-pane");
         this.tree = root.querySelector(".ct-notebook-tree");
+        this.notebookToggle = root.querySelector(".ct-collapse");
         this.pinned = root.querySelector(".ct-pinned");
         this.pinnedTree = root.querySelector(".ct-pinned-tree");
         this.recent = root.querySelector(".ct-recent");
         this.recentTitle = root.querySelector(".ct-recent-title");
         this.recentList = root.querySelector(".ct-recent-list");
         this.bookmarkTree = root.querySelector(".ct-bookmark-tree");
+        this.setupArkeSidebar();
         this.treePane.addEventListener("click", event => {
             if (event.detail > 0 && event.target.closest(".ct-tree-row")) {
                 this.treePane.setAttribute("data-hover-paused", "");
@@ -277,6 +289,8 @@ export class CardTreeView {
         this.refresh = root.querySelector(".ct-refresh");
         this.expandWorkspace = root.querySelector(".ct-expand-workspace");
         this.setupToolbar();
+        this.setupArkeToolbar();
+        this.enableArkeResize();
         this.contextMenu = root.querySelector(".ct-context-menu");
         this.bookmarkSubmenu = root.querySelector(".ct-bookmark-submenu");
         this.scroller.addEventListener("scroll", () => this.hideContextMenu());
@@ -418,9 +432,7 @@ export class CardTreeView {
             this.setMoreOpen(false, true);
             this.actions.workspace?.();
         });
-        this.root.querySelector(".ct-collapse").addEventListener("click", () => {
-            this.store.collapseTree();
-        });
+        this.notebookToggle.addEventListener("click", () => this.run(() => this.store.toggleNotebookTrees()));
         this.search.addEventListener("input", () => this.updateFilter());
         this.unsubscribe = store.subscribe(change => {
             if (change.readable) {
@@ -473,12 +485,19 @@ export class CardTreeView {
                 this.updateCardLayout();
                 return;
             }
+            if (change.pinnedLayout) {
+                this.cancelBranchAnimations(this.pinnedTree);
+                this.renderPinnedDocs();
+                this.syncTreeSections();
+                return;
+            }
             const position = change.selection && this.transitionPosition(this.renderedSelection, this.store.selection, change.returning);
             if (change.selection) this.clearBookmarkGroup();
             if (change.treeBranch || change.bookmarkBranch) {
                 const bookmark = Boolean(change.bookmarkBranch);
                 const key = change.bookmarkBranch || change.treeBranch;
                 for (const row of this.branchRows(key, bookmark)) this.syncTreeBranch(row, true);
+                if (!bookmark && key.endsWith(":/")) this.syncNotebookToggle();
                 if (this.store.error) this.renderStatus();
                 return;
             }
@@ -499,7 +518,7 @@ export class CardTreeView {
                 if (change.treeSections) this.syncTreeSections();
                 if (change.tree) {
                     // Collapse all clears nested branches too. Keep their rows visible during the slide out.
-                    if (change.treeSections && this.sectionAnimations.size) {
+                    if (change.treeSections && !this.store.treeSections.notebooks && this.sectionAnimations.size) {
                         this.pendingTreeCollapse = true;
                         return;
                     }
@@ -570,7 +589,7 @@ export class CardTreeView {
             this.mobileTitle.parentElement.hidden = !this.narrowView;
             this.breadcrumb.hidden = this.narrowView;
             this.renderContext();
-            this.root.querySelector(".ct-locate-current").hidden = this.narrowView || !this.actions.locate;
+            (this.narrowView ? this.mobileOptions : this.densityToggle).before(this.locateCurrent);
             this.densityToggle.hidden = this.narrowView;
         }
         if (initial || compactLayoutChanged || narrowChanged) this.updateTreeVisibility();
@@ -613,6 +632,8 @@ export class CardTreeView {
         this.mobileOptions = toolbar.querySelector(".ct-mobile-options");
         this.mobileOptionsPanel = toolbar.querySelector(".ct-mobile-options-panel");
         this.moreToggle = toolbar.querySelector(".ct-more-toggle");
+        this.createNotebookAction = toolbar.querySelector(".ct-create-notebook");
+        this.rebuildIndexAction = toolbar.querySelector(".ct-rebuild-index");
         this.densityToggle = toolbar.querySelector(".ct-density-toggle");
         this.densitySelect = toolbar.querySelector(".ct-density-select");
         this.sortSelect = toolbar.querySelector(".ct-sort-select");
@@ -622,17 +643,15 @@ export class CardTreeView {
         this.layoutSelect.addEventListener("change", () => this.store.setCardLayout(this.layoutSelect.value, this.narrowView));
         this.sortSelect.addEventListener("change", () => this.store.setSort(this.sortSelect.value));
         this.recentSortSelect.addEventListener("change", () => this.run(() => this.store.setRecentSort(this.recentSortSelect.value)));
-        this.lockIndicator = toolbar.querySelector(".ct-lock-indicator");
-        this.lockToggle = toolbar.querySelector(".ct-lock-toggle");
-        this.lockIndicator.addEventListener("click", () => this.toggleFollowLock());
         const command = (selector, action) => toolbar.querySelector(selector).addEventListener("click", () => {
             this.setMoreOpen(false, true);
             this.run(action);
         });
-        command(".ct-lock-toggle", () => this.toggleFollowLock());
         command(".ct-collapse-tree", () => this.store.collapseTree());
         command(".ct-expand-sections", () => this.store.expandTreeSections());
         command(".ct-add-bookmark-document", () => this.searchBookmarkDocument(this.bookmarkGroupId));
+        command(".ct-create-notebook", () => this.actions.createNotebook?.());
+        command(".ct-rebuild-index", () => this.actions.rebuildIndex?.());
         this.mobileTitle.addEventListener("click", () => {
             if (this.mobileTitle.hasAttribute("role")) this.actions.open(this.store.selection.id, this.dock);
         });
@@ -642,6 +661,7 @@ export class CardTreeView {
                 this.mobileTitle.click();
             }
         });
+        this.locateCurrent = toolbar.querySelector(".ct-locate-current");
         this.locateMobile = toolbar.querySelector(".ct-locate-current-mobile");
         this.moreToggle.addEventListener("click", () => this.setMoreOpen(this.mobileOptionsPanel.hidden));
         this.openCurrent = toolbar.querySelector(".ct-open-current");
@@ -670,14 +690,11 @@ export class CardTreeView {
         });
         if (this.actions.locate) {
             const locate = () => this.run(() => this.actions.locate());
-            toolbar.querySelector(".ct-locate-current").addEventListener("click", locate);
+            this.locateCurrent.addEventListener("click", locate);
             this.locateMobile.addEventListener("click", () => {
                 this.setMoreOpen(false);
                 locate();
             });
-        } else {
-            toolbar.querySelector(".ct-locate-current").hidden = true;
-            this.locateMobile.hidden = true;
         }
         this.searchToggle.addEventListener("click", () => this.showSearch(this.search.parentElement.hidden, true));
         this.openCurrent.addEventListener("click", () => {
@@ -697,13 +714,6 @@ export class CardTreeView {
         this.densitySelect.value = this.store.cardDensity;
     }
 
-    toggleFollowLock() {
-        if (!this.dock) return;
-        this.followLocked = !this.followLocked;
-        this.lockIndicator.hidden = !this.followLocked;
-        this.actions.notice?.(this.followLocked ? "已暂停跟随思源文档树，仍可手动切换层级" : "已恢复跟随思源文档树");
-    }
-
     syncMoreActions() {
         const inTree = this.narrowView && this.treeVisible;
         const selection = this.store.selection;
@@ -712,18 +722,17 @@ export class CardTreeView {
         panel.querySelector(".ct-tree-options").hidden = !inTree;
         panel.querySelector(".ct-card-options").hidden = inTree;
         panel.querySelector(".ct-add-bookmark-document").hidden = inTree || !group;
-        this.locateMobile.hidden = !this.narrowView || !this.actions.locate;
+        this.locateCurrent.hidden = !this.actions.locate || (this.narrowView && !inTree);
+        this.locateMobile.hidden = !this.actions.locate || !this.narrowView || inTree;
         this.expandWorkspace.hidden = inTree || !this.dock;
-        this.lockToggle.hidden = inTree || !this.dock;
-        if (!this.lockToggle.hidden) {
-            this.lockToggle.innerHTML = this.followLocked ? menuIcon("lock-simple-open-regular") + "取消锁定本层"
-                : menuIcon("lock-simple-regular") + "锁定当前层级";
-        }
         this.openCurrent.hidden = inTree || Boolean(group) || !selection?.id;
         this.createDocument.hidden = inTree || Boolean(group) || !selection || Boolean(window.siyuan?.config?.readonly);
         this.createFolder.hidden = this.createDocument.hidden || selection?.path !== "/";
         this.createDocument.querySelector("span").textContent = selection?.id ? "新建子文档" : "新建文档";
         this.createDocument.querySelector("small").textContent = selection?.title || "";
+        const readOnly = Boolean(window.siyuan?.config?.readonly);
+        this.createNotebookAction.hidden = !this.actions.createNotebook || readOnly;
+        this.rebuildIndexAction.hidden = !this.actions.rebuildIndex || readOnly;
     }
 
     updateFilter() {
@@ -909,6 +918,8 @@ export class CardTreeView {
         else if (action === "open-folder-doc") this.actions.open(doc.id, this.dock);
         else if (action === "rename") this.actions.rename?.(doc);
         else if (action === "delete") this.actions.delete?.(doc);
+        else if (action === "rebuild-index") this.run(() => this.actions.rebuildIndex?.());
+        else if (action === "create-notebook") this.actions.createNotebook?.();
         else if (action === "native-menu" || action === "notebook-document-menu") {
             const target = action === "notebook-document-menu" ? {...doc, id: doc.notebookId} : doc;
             this.run(async () => {
@@ -975,6 +986,12 @@ export class CardTreeView {
             if (ordinaryDocument && !readOnly) {
                 if (this.actions.rename) appendItem("rename", "重命名");
                 if (this.actions.delete) appendItem("delete", "删除文档", true);
+            }
+            if (!background && !doc.unavailable && !readOnly && this.actions.rebuildIndex) {
+                appendItem("rebuild-index", "重建索引");
+            }
+            if (!background && doc.path === "/" && !doc.unavailable && !readOnly && this.actions.createNotebook) {
+                appendItem("create-notebook", "新建笔记本");
             }
             if (!background && !doc.unavailable && this.actions.nativeMenu) {
                 appendItem("native-menu", doc.id ? "思源原生菜单…" : "笔记本管理菜单…");
@@ -1340,6 +1357,59 @@ export class CardTreeView {
         target?.setAttribute("data-bookmark-drop", "");
     }
 
+    startReorderDrag(event, type, id, parentId, row) {
+        if (!event.dataTransfer || !id) return;
+        this.reorderDrag = {type, id, parentId, row};
+        row.setAttribute("data-reorder-dragging", "");
+        if (this.dock) this.root.classList.add("sy__file--disablehover");
+        event.dataTransfer.effectAllowed = "move";
+        try { event.dataTransfer.setData("application/x-card-tree-reorder", `${type}:${id}`); }
+        catch { /* Some embedded webviews reject custom drag formats. */ }
+    }
+
+    clearReorderDrag() {
+        this.reorderDropTarget?.removeAttribute("data-reorder-drop");
+        this.reorderDropTarget?.removeAttribute("data-reorder-position");
+        this.reorderDropTarget = null;
+        this.reorderDrag?.row?.removeAttribute("data-reorder-dragging");
+        this.reorderDrag = null;
+        if (this.dock) this.root.classList.remove("sy__file--disablehover");
+    }
+
+    reorderDragOver(event, type, targetRow, parentId) {
+        const drag = this.reorderDrag;
+        if (!drag || drag.type !== type || drag.id === targetRow.dataset[type === "pinned" ? "pinnedRoot" : "bookmarkGroupRow"] ||
+            (type === "bookmark" && drag.parentId !== parentId)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const bounds = targetRow.getBoundingClientRect();
+        const after = type === "pinned" && this.store.pinnedLayout === "tiles"
+            ? event.clientX >= bounds.left + bounds.width / 2
+            : event.clientY >= bounds.top + bounds.height / 2;
+        this.reorderDropTarget?.removeAttribute("data-reorder-drop");
+        this.reorderDropTarget?.removeAttribute("data-reorder-position");
+        this.reorderDropTarget = targetRow;
+        targetRow.setAttribute("data-reorder-drop", "");
+        targetRow.setAttribute("data-reorder-position", after ? "after" : "before");
+        if (event.dataTransfer) event.dataTransfer.dropEffect = "move";
+    }
+
+    dropReorder(event, type, targetRow, parentId) {
+        const drag = this.reorderDrag;
+        if (!drag || drag.type !== type || drag.id === targetRow.dataset[type === "pinned" ? "pinnedRoot" : "bookmarkGroupRow"] ||
+            (type === "bookmark" && drag.parentId !== parentId)) return;
+        event.preventDefault();
+        event.stopPropagation();
+        const bounds = targetRow.getBoundingClientRect();
+        const after = type === "pinned" && this.store.pinnedLayout === "tiles"
+            ? event.clientX >= bounds.left + bounds.width / 2
+            : event.clientY >= bounds.top + bounds.height / 2;
+        this.clearReorderDrag();
+        this.run(() => type === "pinned"
+            ? this.store.reorderPinned(drag.id, targetRow.dataset.pinnedRoot, after)
+            : this.store.reorderBookmarkGroup(drag.id, targetRow.dataset.bookmarkGroupRow, after));
+    }
+
     handleBookmarkDrop(event) {
         const destination = event.target.closest("[data-bookmark-drop-group]");
         const groupId = destination?.dataset.bookmarkDropGroup ??
@@ -1523,11 +1593,18 @@ export class CardTreeView {
             const li = element("li", "ct-tree-item");
             const row = element("div", "ct-tree-row");
             row.dataset.bookmarkDropGroup = group.id;
+            row.dataset.bookmarkGroupRow = group.id;
+            row.draggable = true;
             row.style.setProperty("--ct-depth", depth);
             const children = byParent.get(group.id) || [];
-            const arrow = button("展开子组", "ct-tree-arrow", "iconRight");
-            arrow.disabled = !children.length;
-            arrow.addEventListener("click", () => this.store.toggleBookmarkGroup(group.id));
+            const arrow = children.length
+                ? button("展开子组", "ct-tree-arrow", "iconRight")
+                : element("span", "ct-tree-marker ct-tree-leaf");
+            if (children.length) {
+                arrow.addEventListener("click", () => this.store.toggleBookmarkGroup(group.id));
+            } else {
+                arrow.setAttribute("aria-hidden", "true");
+            }
             const label = button(group.name, "ct-bookmark-label");
             label.dataset.bookmarkGroup = group.id;
             if (this.bookmarkGroupId === group.id) label.setAttribute("aria-current", "page");
@@ -1545,6 +1622,10 @@ export class CardTreeView {
             menu.addEventListener("click", event => this.showContextMenu(target, event, menu));
             row.addEventListener("contextmenu", event => this.showContextMenu(target, event));
             row.append(arrow, label, menu);
+            row.addEventListener("dragstart", event => this.startReorderDrag(event, "bookmark", group.id, group.parentId, row));
+            row.addEventListener("dragend", () => this.clearReorderDrag());
+            row.addEventListener("dragover", event => this.reorderDragOver(event, "bookmark", row, group.parentId));
+            row.addEventListener("drop", event => this.dropReorder(event, "bookmark", row, group.parentId));
             li.append(row);
             if (children.length) {
                 this.branchBuilders.set(row, list => list.append(...children.map(child => node(child, depth + 1))));
@@ -1560,16 +1641,15 @@ export class CardTreeView {
     renderTree() {
         this.pendingTreeCollapse = false;
         this.cancelBranchAnimations();
+        this.syncNotebookToggle();
         const active = document.activeElement?.dataset?.treeKey;
-        const pins = this.store.pinnedDocs;
-        this.pinnedDocIds = new Set(pins.map(doc => doc.id));
+        this.pinnedDocIds = new Set(this.store.pinnedDocs.map(doc => doc.id));
         for (const {doc, pin, bookmarkPin} of this.cardNodes.values()) {
             const pinned = this.pinnedDocIds.has(doc.id);
             pin.hidden = !pinned || Boolean(doc.bookmarkReference);
             bookmarkPin.hidden = !pinned || !doc.bookmarkReference;
         }
-        this.pinned.hidden = pins.length === 0;
-        this.pinnedTree.replaceChildren(...pins.map(doc => this.treeNode(doc, 1, doc.id)));
+        this.renderPinnedDocs();
         this.renderBookmarkTree();
         this.tree.replaceChildren();
         const roots = window.siyuan?.config?.fileTree?.showLockedNotebooks === true
@@ -1581,13 +1661,270 @@ export class CardTreeView {
                 subFileCount: notebook.locked ? 0 : notebook.subFileCount || 1,
             }, 1));
         }
+        this.renderClosedNotebooks();
         if (active) {
             const row = [...this.treePane.querySelectorAll("[data-tree-key]")].find(node => node.dataset.treeKey === active);
             row?.focus({preventScroll: true});
         }
+        this.syncTreeSections();
+    }
+
+    renderClosedNotebooks() {
+        const notebooks = this.store.closedNotebooks;
+        if (!notebooks.length) return;
+        const item = element("li", "ct-tree-item ct-closed-notebooks");
+        item.setAttribute("role", "none");
+
+        const row = element("div", "ct-tree-row ct-closed-notebooks-toggle");
+        row.setAttribute("role", "treeitem");
+        row.setAttribute("aria-level", "1");
+        row.dataset.treeKey = "closed-notebooks";
+        row.style.setProperty("--ct-depth", "0");
+        const expanded = this.store.closedNotebooksExpanded;
+        row.setAttribute("aria-expanded", String(expanded));
+        row.tabIndex = 0;
+        const toggle = button(expanded ? "折叠已关闭笔记本" : "展开已关闭笔记本", "ct-tree-arrow", "iconRight");
+        toggle.tabIndex = -1;
+        toggle.classList.toggle("ct-tree-arrow--expanded", expanded);
+        const label = () => {
+            const text = expanded ? "折叠已关闭笔记本" : "展开已关闭笔记本";
+            toggle.title = text;
+            toggle.setAttribute("aria-label", text);
+        };
+        label();
+        row.append(toggle, icon("iconFilesRoot"), element("span", "ct-tree-text", "已关闭笔记本"),
+            element("span", "ct-tree-count", notebooks.length));
+
+        const list = element("ul", "ct-tree-group ct-closed-notebook-list");
+        list.setAttribute("role", "group");
+        list.hidden = !expanded;
+        list.toggleAttribute("inert", !expanded);
+        list.style.setProperty("--ct-level", "1");
+        const readonly = window.siyuan?.config?.readonly === true;
+        for (const notebook of notebooks) {
+            const child = element("li", "ct-tree-item");
+            child.setAttribute("role", "none");
+            const childRow = element("div", "ct-tree-row ct-closed-notebook-row");
+            childRow.setAttribute("role", "treeitem");
+            childRow.setAttribute("aria-level", "2");
+            childRow.dataset.treeKey = `closed-notebook:${notebook.id}`;
+            childRow.style.setProperty("--ct-depth", "1");
+            childRow.tabIndex = readonly ? -1 : 0;
+            childRow.title = readonly ? `${notebook.name}（只读模式下无法打开）` : `重新打开笔记本：${notebook.name}`;
+            if (readonly) childRow.setAttribute("aria-disabled", "true");
+            const marker = element("span", "ct-tree-marker ct-tree-leaf");
+            marker.setAttribute("aria-hidden", "true");
+            childRow.append(marker, documentIcon({path: "/", icon: notebook.icon}),
+                element("span", "ct-tree-text", notebook.name || "未命名笔记本"));
+            const open = button("打开", "ct-button ct-closed-notebook-open");
+            open.disabled = readonly;
+            open.title = readonly ? "只读模式下无法打开笔记本" : `打开笔记本：${notebook.name}`;
+            open.addEventListener("click", event => {
+                event.stopPropagation();
+                if (!readonly) this.run(() => this.store.openNotebook(notebook));
+            });
+            childRow.append(open);
+            if (!readonly) {
+                childRow.addEventListener("keydown", event => {
+                    if (event.target !== childRow) return;
+                    if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                        event.preventDefault();
+                        const rows = [...this.tree.querySelectorAll("[role='treeitem']:not([aria-disabled='true'])")]
+                            .filter(node => !node.closest("[hidden], [inert]"));
+                        const index = rows.indexOf(childRow);
+                        const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
+                            : index + (event.key === "ArrowDown" ? 1 : -1);
+                        rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus();
+                    }
+                });
+            }
+            child.append(childRow);
+            list.append(child);
+        }
+
+        const setExpanded = open => {
+            if (this.store.closedNotebooksExpanded !== open) this.store.toggleClosedNotebooks();
+        };
+        const toggleGroup = () => this.store.toggleClosedNotebooks();
+        toggle.addEventListener("click", event => { event.stopPropagation(); toggleGroup(); });
+        row.addEventListener("click", event => {
+            if (event.target.closest(".ct-tree-arrow")) return;
+            toggleGroup();
+        });
+        row.addEventListener("keydown", event => {
+            if (event.target !== row) return;
+            if (event.key === "Enter" || event.key === " ") {
+                event.preventDefault();
+                toggleGroup();
+            } else if (event.key === "ArrowRight" && !this.store.closedNotebooksExpanded) {
+                event.preventDefault();
+                setExpanded(true);
+            } else if (event.key === "ArrowLeft" && this.store.closedNotebooksExpanded) {
+                event.preventDefault();
+                setExpanded(false);
+            } else if (["ArrowDown", "ArrowUp", "Home", "End"].includes(event.key)) {
+                event.preventDefault();
+                const rows = [...this.tree.querySelectorAll("[role='treeitem']:not([aria-disabled='true'])")]
+                    .filter(node => !node.closest("[hidden], [inert]"));
+                const index = rows.indexOf(row);
+                const next = event.key === "Home" ? 0 : event.key === "End" ? rows.length - 1
+                    : index + (event.key === "ArrowDown" ? 1 : -1);
+                rows[Math.max(0, Math.min(rows.length - 1, next))]?.focus();
+            }
+        });
+        item.append(row, list);
+        this.tree.append(item);
+    }
+
+    renderPinnedDocs() {
+        const tiles = this.store.pinnedLayout === "tiles";
+        const toggle = this.pinnedLayoutButton;
+        toggle.title = tiles ? "切换为置顶文档树" : "切换为双列置顶卡片";
+        toggle.setAttribute("aria-label", toggle.title);
+        toggle.innerHTML = menuIcon(tiles ? "list-regular" : "squares-four-regular");
+        this.pinned.dataset.empty = String(this.store.pinnedDocs.length === 0);
+        this.pinnedTree.classList.toggle("ct-pinned-tiles", tiles);
+        this.tileTitleObserver.disconnect();
+        this.pinnedTree.replaceChildren(...this.store.pinnedDocs.map(doc => this.treeNode(doc, 1, doc.id)));
+        if (tiles) {
+            for (const title of this.pinnedTree.querySelectorAll(".ct-tree-text")) this.tileTitleObserver.observe(title);
+        }
+    }
+
+    setupArkeSidebar() {
+        const mast = element("div", "ct-arke-mast");
+        mast.append(icon("iconFilesRoot"), element("span", "ct-arke-mast-title", "卡片文档树"));
+        const toggle = button("", "ct-button ct-arke-mast-toggle");
+        toggle.title = "收起文档树";
+        toggle.setAttribute("aria-label", toggle.title);
+        toggle.innerHTML = menuIcon("sidebar-simple-regular");
+        toggle.addEventListener("click", () => this.root.querySelector(".ct-tree-toggle").click());
+        mast.append(toggle);
+        this.treePane.prepend(mast);
+
+        this.tileTitleObserver = new ResizeObserver(entries => {
+            for (const {target} of entries) {
+                target.classList.toggle("ct-tree-text--fade", target.scrollWidth > target.clientWidth);
+            }
+        });
+        this.pinnedLayoutButton = this.pinned.querySelector(".ct-pinned-layout");
+        this.pinnedLayoutButton.addEventListener("click", () => this.store.togglePinnedLayout());
+        this.recentSortButton = this.recent.querySelector(".ct-arke-recent-sort");
+        this.recentSortButton.addEventListener("click", () => this.run(() => this.store.setRecentSort(
+            this.store.recentSort === "updated" ? "viewedAt" : "updated")));
+    }
+
+    setupArkeToolbar() {
+        this.arkeParentShortcut = button("", "ct-button ct-arke-parent-shortcut");
+        this.arkeParentShortcut.title = "返回上一级";
+        this.arkeParentShortcut.setAttribute("aria-label", this.arkeParentShortcut.title);
+        this.arkeParentShortcut.insertAdjacentHTML("afterbegin", menuIcon("caret-left"));
+        this.arkeParentShortcut.addEventListener("click", () => this.run(() => this.goBack()));
+        this.root.querySelector(".ct-toolbar-title").before(this.arkeParentShortcut);
+
+        this.arkeAddHere = button("", "ct-button ct-arke-add-here");
+        this.arkeAddHere.append(icon("iconAdd"), element("span", "", "新建"));
+        this.arkeAddHere.addEventListener("click", () => {
+            if (this.bookmarkGroupId) this.run(() => this.searchBookmarkDocument(this.bookmarkGroupId));
+            else this.run(() => this.createChild(this.store.selection, this.arkeAddHere));
+        });
+        this.locateCurrent.before(this.arkeAddHere);
+        this.syncArkeTools();
+    }
+
+    syncArkeTools() {
+        if (!this.arkeAddHere) return;
+        const group = this.store.bookmarkGroup(this.bookmarkGroupId);
+        const hasParent = Boolean(this.store.selection?.id || group);
+        this.arkeParentShortcut.hidden = !hasParent;
+        this.arkeParentShortcut.classList.toggle("in-bookmarks", Boolean(group));
+        this.arkeAddHere.disabled = !this.store.selection && !group;
+        this.arkeAddHere.title = group ? "添加文档到书签组" : `在「${this.store.selection?.title || "当前层级"}」下新建文档`;
+        this.arkeAddHere.setAttribute("aria-label", this.arkeAddHere.title);
+        this.arkeAddHere.lastElementChild.textContent = group ? "添加" : "新建";
+        this.recentSortButton.title = this.store.recentSort === "updated" ? "切换至最近浏览" : "切换至最近修改";
+        this.recentSortButton.setAttribute("aria-label", this.recentSortButton.title);
+    }
+
+    enableArkeResize() {
+        const handle = element("div", "ct-arke-divider");
+        handle.tabIndex = 0;
+        handle.setAttribute("role", "separator");
+        handle.setAttribute("aria-orientation", "vertical");
+        handle.title = "拖动调整侧栏宽度，双击恢复默认。也可用左右方向键调整";
+        this.treePane.append(handle);
+        let manual;
+        let drag;
+        const update = () => {
+            const width = this.root.clientWidth;
+            const max = Math.min(420, Math.floor(width * .4));
+            const min = Math.min(width <= 680 ? 180 : 208, max);
+            const standard = width <= 680 ? 180 : 230;
+            const gap = width <= 680 ? 8 : 10;
+            const cols = Math.floor((width - standard - gap) / (235 + gap));
+            const preset = Math.min(width <= 680 ? 214 : 266, Math.max(standard, width - cols * (235 + gap) - gap));
+            const value = Math.min(max, Math.max(min, manual ?? preset));
+            this.root.style.setProperty("--ct-arke-side-width", value + "px");
+            handle.setAttribute("aria-valuemin", String(min));
+            handle.setAttribute("aria-valuemax", String(max));
+            handle.setAttribute("aria-valuenow", String(value));
+        };
+        handle.addEventListener("pointerdown", event => {
+            if (event.button !== 0) return;
+            event.preventDefault();
+            handle.setPointerCapture(event.pointerId);
+            drag = event.clientX - this.treePane.offsetWidth;
+            this.root.classList.add("ct-arke-resizing");
+        });
+        handle.addEventListener("pointermove", event => {
+            if (drag == null) return;
+            manual = event.clientX - drag;
+            update();
+        });
+        handle.addEventListener("lostpointercapture", () => {
+            drag = undefined;
+            this.root.classList.remove("ct-arke-resizing");
+        });
+        handle.addEventListener("dblclick", () => { manual = undefined; update(); });
+        handle.addEventListener("keydown", event => {
+            if (!["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) return;
+            event.preventDefault();
+            manual = event.key === "Home" ? undefined : this.treePane.offsetWidth + (event.key === "ArrowLeft" ? -12 : 12);
+            update();
+        });
+        this.arkeResizeObserver = new ResizeObserver(() => update());
+        this.arkeResizeObserver.observe(this.root);
+        update();
+    }
+
+    syncNotebookToggle() {
+        const open = this.store.expandedNotebooks.length > 0;
+        const toggle = this.notebookToggle;
+        toggle.disabled = !this.store.notebooks.length;
+        if (toggle.getAttribute("aria-expanded") === String(open)) return;
+        toggle.setAttribute("aria-expanded", String(open));
+        toggle.title = open ? "折叠笔记本内的文档树" : "展开笔记本内的文档树";
+        toggle.setAttribute("aria-label", toggle.title);
+        toggle.innerHTML = menuIcon(open ? "arrows-in-simple-regular" : "arrows-out-simple-regular");
+    }
+
+    focusTreeDocument(doc) {
+        const key = documentKey(doc.notebookId, doc.path);
+        const row = [...this.tree.querySelectorAll("[data-tree-key]")].find(item => item.dataset.treeKey === key);
+        if (!row || !this.treeVisible) return;
+        const reveal = () => {
+            row.focus({preventScroll: true});
+            row.scrollIntoView?.({block: "center"});
+            row.classList.add("ct-tree-row--target");
+            window.setTimeout(() => row.classList.remove("ct-tree-row--target"), 1800);
+        };
+        const opening = this.sectionAnimations.get(this.tree);
+        if (opening) opening.addEventListener("finish", reveal, {once: true});
+        else reveal();
     }
 
     revealTreeRow() {
+        if (!this.store.autoExpandTree) return;
         // At the notebook root, leave the recent list and the user's scroll position in view.
         if (!this.bookmarkGroupId && !this.store.selection?.id) return;
         const row = this.bookmarkGroupId ? this.bookmarkTree.querySelector('[aria-current="page"]')
@@ -1603,7 +1940,12 @@ export class CardTreeView {
 
     syncTreeSections() {
         if (this.pendingTreeCollapse) this.renderTree();
+        const scroll = this.treePane.querySelector(".ct-tree-scroll");
+        for (const name of this.store.treeSectionOrder) scroll.append(this.treeSections[name]);
         for (const [name, section] of Object.entries(this.treeSections)) {
+            const available = !["pinned", "recent"].includes(name) || section.dataset.empty === "false";
+            const visible = this.store.treeSectionVisibility[name] && available;
+            section.hidden = !visible;
             const toggle = section.querySelector(".ct-tree-section-toggle");
             const open = this.store.treeSections[name];
             if (toggle.getAttribute("aria-expanded") === String(open)) continue;
@@ -1613,6 +1955,9 @@ export class CardTreeView {
                 if (this.pendingTreeCollapse && !this.sectionAnimations.size) this.renderTree();
             });
         }
+        this.notebookToggle.hidden = !this.store.treeSectionVisibility.notebooks || this.treeSections.notebooks.hidden ||
+            !this.store.treeSections.notebooks;
+        this.syncArkeTools();
     }
 
     animateTreeList(list, open, animations, finish) {
@@ -1653,8 +1998,8 @@ export class CardTreeView {
         }
     }
 
-    // A document may appear under several pins as well as in its notebook.
     *branchRows(key, bookmark = false) {
+        // A branch may also be visible under one or more pinned ancestors.
         const root = bookmark ? this.bookmarkTree : this.treePane;
         const selector = bookmark ? "[data-bookmark-drop-group]" : "[data-branch-key][aria-expanded]";
         for (const row of root.querySelectorAll(selector)) {
@@ -1702,6 +2047,7 @@ export class CardTreeView {
         if (open && !list) {
             list = element("ul", "ct-tree-group");
             if (!bookmark) list.setAttribute("role", "group");
+            list.style.setProperty("--ct-level", String(Number(row.style.getPropertyValue("--ct-depth")) + 1));
             this.branchBuilders.get(row)(list);
             list.hidden = animate;
             row.after(list);
@@ -1744,7 +2090,7 @@ export class CardTreeView {
 
     renderRecentDocs() {
         const docs = this.store.recentDocs.slice(0, this.store.recentDocCount);
-        this.recent.hidden = docs.length === 0;
+        this.recent.dataset.empty = String(docs.length === 0);
         const title = RECENT_DOC_LABELS[this.store.recentSort];
         this.recentTitle.textContent = title;
         this.recentSortSelect.value = this.store.recentSort;
@@ -1776,6 +2122,8 @@ export class CardTreeView {
             return item;
         }));
         nextFocus?.focus({preventScroll: true});
+        this.syncTreeSections();
+        this.syncArkeTools();
     }
 
     treeNode(doc, depth, pinnedRoot) {
@@ -1791,25 +2139,41 @@ export class CardTreeView {
         row.setAttribute("aria-selected", String(Boolean(selected)));
         row.dataset.branchKey = key;
         row.dataset.treeKey = pinnedRoot ? `pin:${pinnedRoot}:${key}` : key;
+        if (pinnedRoot && depth === 1 && !window.siyuan?.config?.readonly && !doc.unavailable) {
+            row.dataset.pinnedRoot = doc.id;
+            row.draggable = true;
+            row.addEventListener("dragstart", event => this.startReorderDrag(event, "pinned", doc.id, null, row));
+            row.addEventListener("dragend", () => this.clearReorderDrag());
+            row.addEventListener("dragover", event => this.reorderDragOver(event, "pinned", row, null));
+            row.addEventListener("drop", event => this.dropReorder(event, "pinned", row, null));
+        }
         row.tabIndex = doc.unavailable ? -1 : 0;
         if (doc.id && path !== "/" && !doc.unavailable) this.markDocumentColor(row, doc.id);
         if (doc.unavailable) row.setAttribute("aria-disabled", "true");
         row.title = doc.locked ? doc.title + (doc.unavailable ? "（已锁定）" : "（已锁定，点击解锁）") : doc.title;
         if (doc.locked) row.setAttribute("aria-label", row.title);
         row.style.setProperty("--ct-depth", depth - 1);
-        const hasChildren = !doc.locked && !doc.unavailable && (path === "/" || doc.subFileCount > 0);
-        const toggle = button("展开", "ct-tree-arrow", "iconRight");
-        toggle.tabIndex = -1;
-        toggle.disabled = !hasChildren;
-        toggle.addEventListener("click", event => {
-            event.stopPropagation();
-            this.store.toggle(doc.notebookId, path);
-        });
+        const tile = pinnedRoot && this.store.pinnedLayout === "tiles";
+        const available = !doc.locked && !doc.unavailable;
+        const hasChildren = !tile && available && (path === "/" || doc.subFileCount > 0);
+        if (hasChildren) {
+            const toggle = button("展开", "ct-tree-arrow", "iconRight");
+            toggle.tabIndex = -1;
+            toggle.addEventListener("click", event => {
+                event.stopPropagation();
+                this.store.toggle(doc.notebookId, path);
+            });
+            row.append(toggle);
+        } else if (!tile) {
+            const marker = element("span", "ct-tree-marker");
+            marker.setAttribute("aria-hidden", "true");
+            if (available) marker.classList.add("ct-tree-leaf");
+            row.append(marker);
+        }
         const treeIcon = doc.locked ? icon("iconLock") : doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
-        row.append(toggle, treeIcon, element("span", "ct-tree-text", doc.title));
-        if (doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
-        if (this.pinnedDocIds.has(doc.id)) row.append(pinIndicator());
-        if (pinnedRoot) row.append(openIndicator());
+        row.append(treeIcon, element("span", "ct-tree-text", doc.title));
+        if (!tile && doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
+        if (!pinnedRoot && this.pinnedDocIds.has(doc.id)) row.append(pinIndicator());
         if (!doc.locked && (doc.id || path === "/")) {
             const menu = button(doc.id ? "笔记菜单" : "笔记本菜单", "ct-button ct-tree-menu", "iconMore");
             menu.setAttribute("aria-haspopup", "menu");
@@ -1915,6 +2279,7 @@ export class CardTreeView {
         this.sortSelect.value = this.store.sort;
         this.refresh.disabled = this.store.loading;
         this.syncMoreActions();
+        this.syncArkeTools();
         if (this.narrowView) this.renderMobileContext();
     }
 
@@ -2319,6 +2684,7 @@ export class CardTreeView {
 
     destroy() {
         this.destroyed = true;
+        this.clearReorderDrag();
         this.navigationAnimation?.cancel();
         for (const animation of this.sectionAnimations.values()) animation.cancel();
         this.sectionAnimations.clear();
@@ -2329,6 +2695,8 @@ export class CardTreeView {
         this.unsubscribe();
         this.observer?.disconnect();
         this.layoutObserver.disconnect();
+        this.arkeResizeObserver?.disconnect();
+        this.tileTitleObserver.disconnect();
         this.masonryObserver?.disconnect();
         this.pageObserver?.disconnect();
         this.scrollbarCleanups.forEach(cleanup => cleanup());
@@ -2338,11 +2706,13 @@ export class CardTreeView {
         this.cardNodes.clear();
         this.root.replaceChildren();
         this.root.classList.remove("ct-workspace");
+        this.root.classList.remove("ct-arke", "ct-arke-resizing");
         this.root.removeAttribute("data-short-cards");
         this.root.removeAttribute("data-compact-layout");
         this.root.removeAttribute("data-narrow-view");
         this.root.style.removeProperty("--ct-title-lines-setting");
         this.root.style.removeProperty("--ct-tree-row-spacing");
+        this.root.style.removeProperty("--ct-arke-side-width");
         this.root.removeAttribute("data-compact-cards");
         delete this.root.dataset.cardDensity;
         delete this.root.dataset.host;

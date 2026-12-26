@@ -163,15 +163,19 @@ test("the sidebar uses kernel pins and recent documents and keeps its pin menu i
     root.querySelector('[data-tree-key="pin:other:box:/other.sy"] .ct-tree-text').click();
     assert.deepEqual(opened, [other.id]);
     assert.equal(store.selection.path, "/");
-    root.querySelector('.ct-pinned-tree [aria-expanded="false"] .ct-tree-arrow').click();
-    await new Promise(setImmediate);
-    assert.deepEqual(pinnedTitles(), ["Other", "Parent", "Child"]);
-    const pinnedChild = root.querySelector('[data-tree-key="pin:parent:box:/parent/child.sy"]');
-    pinnedChild.querySelector(".ct-tree-text").click();
-    assert.deepEqual(opened, [other.id, child.id]);
+    const pinnedParent = root.querySelector('[data-tree-key="pin:parent:box:/parent.sy"]');
+    assert.equal(pinnedParent.hasAttribute("aria-expanded"), false);
+    assert.equal(pinnedParent.querySelector(".ct-tree-arrow, .ct-tree-count, .ct-tree-open-indicator"), null);
+    pinnedParent.dispatchEvent(new window.KeyboardEvent("keydown", {key: "ArrowRight", bubbles: true}));
+    assert.equal(store.expanded.has("box:/parent.sy"), false);
+    pinnedParent.querySelector(".ct-tree-text").click();
+    assert.deepEqual(opened, [other.id, parent.id]);
     assert.equal(store.selection.path, "/");
-    pinnedChild.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
-    assert.deepEqual(opened, [other.id, child.id, child.id]);
+    pinnedParent.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
+    assert.deepEqual(opened, [other.id, parent.id, parent.id]);
+    await store.toggle("box", parent.path);
+    assert.ok(root.querySelector('.ct-notebook-tree [data-tree-key="box:/parent/child.sy"]'));
+    assert.deepEqual(pinnedTitles(), ["Other", "Parent"]);
     const recent = root.querySelector(".ct-recent-open");
     assert.equal(recent.querySelector(".ct-tree-text").textContent, "Child");
     opened.length = 0;
@@ -185,18 +189,58 @@ test("the sidebar uses kernel pins and recent documents and keeps its pin menu i
     menu.click();
     root.querySelector('[data-menu-action="unpin"]').click();
     await new Promise(setImmediate);
-    assert.deepEqual(pinnedTitles(), ["Parent", "Child"]);
+    assert.deepEqual(pinnedTitles(), ["Parent"]);
     assert.equal(pin.hidden, true);
     menu.click();
     root.querySelector('[data-menu-action="pin"]').click();
     await new Promise(setImmediate);
-    assert.deepEqual(pinnedTitles(), ["Other", "Parent", "Child"]);
+    assert.deepEqual(pinnedTitles(), ["Other", "Parent"]);
     assert.equal(pin.hidden, false);
     pins = [];
     await store.loadPinnedDocs();
     assert.equal(pin.hidden, true);
     assert.equal(root.querySelector(".ct-pinned").hidden, true);
     assert.equal(root.querySelector(".ct-recent").hidden, false);
+});
+
+test("the pinned layout switches between flat tiles and a persistent multi-level tree", async t => {
+    const parent = doc("a", "/a.sy", "Parent", 1);
+    const child = doc("b", "/a/b.sy", "Child", 1);
+    const leaf = doc("c", "/a/b/c.sy", "Leaf");
+    const opened = [];
+    const {root, store} = mount(t, {"/": [parent], [parent.path]: [child], [child.path]: [leaf]},
+        "tab", {treeSections: {pinned: true}}, {open: id => opened.push(id)});
+    store.api.pinnedDocs = async () => [parent];
+    await store.start();
+    const list = root.querySelector(".ct-pinned-tree");
+    const toggle = root.querySelector(".ct-pinned-layout");
+    const notebookRow = root.querySelector('[data-tree-key="box:/a.sy"]');
+    const titles = () => [...list.querySelectorAll(".ct-tree-text")].map(node => node.textContent);
+    assert.ok(list.classList.contains("ct-pinned-tiles"));
+    assert.equal(toggle.textContent, "");
+    toggle.click();
+    assert.equal(list.classList.contains("ct-pinned-tiles"), false);
+    assert.equal(store.treeSections.pinned, true);
+    assert.ok(notebookRow.isConnected);
+    list.querySelector(".ct-tree-arrow").click();
+    await new Promise(setImmediate);
+    assert.equal(notebookRow.getAttribute("aria-expanded"), "true");
+    list.querySelector('[aria-level="2"]').dispatchEvent(new window.KeyboardEvent("keydown", {key: "ArrowRight"}));
+    await new Promise(setImmediate);
+    assert.deepEqual(titles(), ["Parent", "Child", "Leaf"]);
+    list.querySelector('[aria-level="3"] .ct-tree-text').click();
+    assert.deepEqual(opened, ["c"]);
+    assert.equal(store.selection.path, "/");
+    const restored = new CardTreeStore(store.api, store.settings());
+    assert.equal(restored.pinnedLayout, "tree");
+    restored.dispose();
+    toggle.click();
+    assert.deepEqual(titles(), ["Parent"]);
+    assert.equal(list.querySelector(".ct-tree-arrow, .ct-tree-group"), null);
+    toggle.click();
+    assert.deepEqual(titles(), ["Parent", "Child", "Leaf"]);
+    notebookRow.querySelector(".ct-tree-arrow").click();
+    assert.deepEqual(titles(), ["Parent"]);
 });
 
 test("recent documents open the shared context menu with their current notebook and path", async t => {
@@ -216,7 +260,7 @@ test("recent documents open the shared context menu with their current notebook 
         return {box: target.notebookId, path: target.path, rootID: target.id, rootTitle: target.title};
     };
     await store.start();
-    assert.deepEqual([...root.querySelectorAll(".ct-tree-section-toggle")].map(node => node.textContent), ["最近浏览", "置顶文档", "书签", "笔记本"]);
+    assert.deepEqual([...root.querySelectorAll(".ct-tree-heading > .ct-tree-section-toggle")].map(node => node.textContent), ["置顶文档", "最近浏览", "书签", "笔记本"]);
 
     const row = root.querySelector(".ct-recent-row");
     const menu = root.querySelector(".ct-context-menu");
@@ -275,6 +319,7 @@ test("sidebar sections save their collapse states independently", async t => {
     store.api.recentDocs = async () => [{rootID: parent.id, title: parent.title}];
     await store.start();
 
+    assert.equal(root.querySelector(".ct-closed-notebooks"), null);
     const pinned = root.querySelector(".ct-pinned .ct-tree-section-toggle");
     const recent = root.querySelector(".ct-recent .ct-tree-section-toggle");
     const notebooks = root.querySelector(".ct-notebooks .ct-tree-section-toggle");
@@ -302,10 +347,77 @@ test("sidebar sections save their collapse states independently", async t => {
     assert.deepEqual(restored.treeSections, {pinned: true, recent: false, bookmarks: true, notebooks: false});
     restored.dispose();
 
-    root.querySelector(".ct-collapse").click();
+    assert.equal(root.querySelector(".ct-collapse").hidden, true);
+    root.querySelector(".ct-collapse-tree").click();
     assertOpen(pinned, false);
     assertOpen(recent, false);
     assert.deepEqual(settings.treeSections, {pinned: false, recent: false, bookmarks: false, notebooks: false});
+});
+
+test("notebook toggle restores just the open roots and keeps pinned documents flat", async t => {
+    const parent = doc("a", "/a.sy", "Parent", 1);
+    const leaf = doc("b", "/a/b.sy", "Leaf");
+    const {root, store} = mount(t, {"/": [parent], [parent.path]: [leaf]}, "tab", {
+        treeSections: {pinned: true, bookmarks: true},
+    });
+    store.api.notebooks = async () => [{id: "box", name: "A"}, {id: "other", name: "B"}];
+    store.api.pinnedDocs = async () => [parent];
+    await store.start();
+    await store.toggle("box", parent.path);
+    const toggle = root.querySelector(".ct-collapse");
+    const sections = {...store.treeSections};
+    const leafIn = section => root.querySelector(section + ' [data-branch-key="box:/a/b.sy"]');
+    assert.match(toggle.title, /折叠/);
+    toggle.click();
+    assert.equal(leafIn(".ct-notebook-tree"), null);
+    assert.ok(root.querySelector('.ct-pinned-tree [data-tree-key="pin:a:box:/a.sy"]'));
+    assert.equal(leafIn(".ct-pinned-tree"), null);
+    assert.deepEqual(store.treeSections, sections);
+    assert.match(toggle.title, /展开/);
+    assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    toggle.click();
+    assert.ok(leafIn(".ct-notebook-tree"));
+    assert.equal(leafIn(".ct-pinned-tree"), null);
+    assert.equal(store.expanded.has("other:/"), false);
+    assert.equal(toggle.getAttribute("aria-expanded"), "true");
+    root.querySelector('[data-tree-key="box:/"] .ct-tree-arrow').click();
+    assert.match(toggle.title, /展开/);
+});
+
+test("closed notebooks appear in a collapsible group and reopen from the tree", async t => {
+    const {store, root} = mount(t, {}, "tab", {closedNotebooksExpanded: false});
+    let notebooks = [
+        {id: "box", name: "知识库"},
+        {id: "closed", name: "归档笔记本", closed: true},
+    ];
+    const opened = [];
+    store.api.notebooks = async () => notebooks;
+    store.api.openNotebook = async id => {
+        opened.push(id);
+        notebooks = notebooks.map(notebook => notebook.id === id ? {...notebook, closed: false} : notebook);
+    };
+    await store.start();
+
+    let group = root.querySelector('[data-tree-key="closed-notebooks"]');
+    assert.ok(group);
+    assert.equal(group.getAttribute("aria-expanded"), "false");
+    assert.equal(root.querySelector(".ct-closed-notebook-list").hidden, true);
+    group.click();
+    group = root.querySelector('[data-tree-key="closed-notebooks"]');
+    assert.equal(group.getAttribute("aria-expanded"), "true");
+    assert.equal(root.querySelector(".ct-closed-notebook-list").hidden, false);
+
+    const closedRow = root.querySelector('[data-tree-key="closed-notebook:closed"]');
+    closedRow.click();
+    assert.deepEqual(opened, []);
+    const open = closedRow.querySelector(".ct-closed-notebook-open");
+    assert.equal(open.textContent, "打开");
+    assert.equal(open, closedRow.lastElementChild);
+    open.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, ["closed"]);
+    assert.equal(store.selection.notebookId, "closed");
+    assert.equal(root.querySelector(".ct-closed-notebooks"), null);
 });
 
 test("sidebar motion starts at the current height, ignores stale finishes and respects reduced motion", async t => {
@@ -360,7 +472,9 @@ function mockBranchMotion() {
 test("notebook, pinned and nested document arrows animate in place and skip closing rows on keyboard navigation", async t => {
     const parent = doc("a", "/a.sy", "A", 1);
     const child = doc("c", "/a/c.sy", "C");
-    const {store, view} = mount(t, {"/": [parent, doc("b", "/b.sy", "B")], [parent.path]: [child]}, "tab", {treeSections: {pinned: true}});
+    const {store, view} = mount(t, {"/": [parent, doc("b", "/b.sy", "B")], [parent.path]: [child]}, "tab", {
+        treeSections: {pinned: true}, pinnedLayout: "tree",
+    });
     store.api.pinnedDocs = async () => [parent];
     const motions = mockBranchMotion();
     await store.start();
@@ -467,7 +581,7 @@ test("collapse all keeps nested rows until the section has finished closing", as
     Object.defineProperty(list, "offsetHeight", {get: () => list.hidden ? 0 : count() * 32});
     let motion;
     list.animate = () => (motion = {cancel() {}});
-    root.querySelector(".ct-collapse").click();
+    root.querySelector(".ct-collapse-tree").click();
     assert.equal(store.treeSections.notebooks, false);
     assert.equal(count(), 2);
     motion.onfinish();
@@ -2078,11 +2192,30 @@ test("the Dock tree folds auxiliary sections, respects the recent document count
     assert.equal(view.createDocument.hidden, false);
 });
 
-test("deep navigation reveals the selected ancestor chain and breadcrumbs restore the parent filter", async t => {
+test("card navigation preserves collapsed branches and sidebar scroll by default", async t => {
+    const parent = doc("p", "/p.sy", "Parent", 1);
+    const child = doc("c", "/p/c.sy", "Child", 1);
+    const {store, view, root} = mount(t, {"/": [parent], [parent.path]: [child]});
+    await store.start();
+    const sidebar = root.querySelector(".ct-sidebar-scroll");
+    sidebar.scrollTop = 80;
+    await view.selectDoc(parent);
+    assert.ok(view.tree.querySelector('[aria-selected="true"][data-tree-key="box:/p.sy"]'));
+    await view.selectDoc(child);
+    assert.equal(store.expanded.has("box:/p.sy"), false);
+    assert.equal(view.tree.querySelector('[data-tree-key="box:/p/c.sy"]'), null);
+    await store.toggle("box", "/");
+    await store.up();
+    assert.equal(store.expanded.size, 0);
+    assert.equal(sidebar.scrollTop, 80);
+});
+
+test("opt-in deep navigation reveals the selected ancestor chain and breadcrumbs restore the parent filter", async t => {
     const first = doc("p", "/p.sy", "Parent", 1);
     const second = doc("c", "/p/c.sy", "Child", 1);
     const target = doc("g", "/p/c/g.sy", "Grandchild", 1);
-    const {view, store, root} = mount(t, {"/": [first], [first.path]: [second], [second.path]: [target]});
+    const {view, store, root} = mount(t, {"/": [first], [first.path]: [second], [second.path]: [target]},
+        "tab", {autoExpandTree: true});
     await store.start();
     view.showSearch(true);
     view.search.value = "Parent";

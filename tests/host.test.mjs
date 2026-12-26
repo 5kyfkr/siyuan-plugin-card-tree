@@ -235,6 +235,64 @@ test("recent document settings control the sidebar sort, title and displayed cou
     assert.equal(restored.plugin.setting.items.find(item => item.title === "最近文档数量").createActionElement().value, "25");
 });
 
+test("automatic tree expansion is opt-in and persists across desktop and mobile", async t => {
+    const getToggle = plugin => plugin.setting.items.find(item => item.title === "文档树自动跟随展开").createActionElement();
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const toggle = dom.window.document.body.appendChild(getToggle(plugin));
+    assert.equal(toggle.checked, false);
+    toggle.click();
+    assert.equal(plugin.store.autoExpandTree, true);
+    await plugin.flushSettings();
+    const mobile = await pluginFor("mobile", calls.saved.at(-1).data);
+    t.after(async () => { await mobile.plugin.onunload(); mobile.dom.window.close(); });
+    const restored = mobile.dom.window.document.body.appendChild(getToggle(mobile.plugin));
+    assert.equal(restored.checked, true);
+    restored.click();
+    assert.equal(mobile.plugin.store.autoExpandTree, false);
+});
+
+test("locating in the narrow tree reveals the editor document without navigating the cards", async t => {
+    const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop", {treeSections: {notebooks: false}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {store} = plugin;
+    const parent = {id: "a", title: "Parent", notebookId: "box", path: "/a.sy", subFileCount: 1};
+    const leaf = {id: "b", title: "Leaf", notebookId: "box", path: "/a/b.sy"};
+    store.setNotebooks([{id: "box", name: "Notebook"}]);
+    store.api.children = async (_, path) => path === "/" ? [parent] : [leaf];
+    store.api.blockInfo = async () => ({box: "box", path: leaf.path});
+    store.api.recentDocs = async () => [];
+    store.api.preview = async () => ({content: ""});
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    const selection = store.selection;
+    const root = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    calls.docks[0].init.call({element: root});
+    const view = plugin.views.get(root);
+    view.updateLayout(390);
+    view.search.value = "Parent";
+    view.updateFilter();
+    const locate = root.querySelector(".ct-locate-current");
+    assert.equal(locate.hidden, true);
+    view.setTreeVisible(true);
+    assert.equal(locate.hidden, false);
+    assert.equal(locate.nextElementSibling, view.mobileOptions);
+    assert.equal(view.locateMobile.hidden, true);
+    setActiveEditor({protyle: {block: {rootID: leaf.id}, notebookId: "box"}});
+    locate.click();
+    await new Promise(setImmediate);
+    assert.equal(view.treeVisible, true);
+    assert.equal(view.tree.hidden, false);
+    assert.equal(view.tree.querySelector(".ct-tree-row--target").dataset.treeKey, "box:/a/b.sy");
+    assert.equal(store.selection, selection);
+    assert.equal(view.search.value, "Parent");
+    view.setTreeVisible(false);
+    assert.equal(locate.hidden, true);
+    assert.equal(view.locateMobile.hidden, false);
+    view.updateLayout(960);
+    assert.equal(locate.nextElementSibling, view.densityToggle);
+    assert.equal(locate.hidden, false);
+});
+
 test("current-document locate, rename, delete confirmation and native-menu actions use SiYuan APIs", async t => {
     const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -501,6 +559,8 @@ test("bookmark navigation and collapsed groups survive plugin reload", async t =
     assert.equal(settings.activeBookmarkGroupId, null);
     assert.deepEqual(Array.from(settings.expandedBookmarkGroups), ["root"]);
     remounted.querySelector(".ct-collapse").click();
+    assert.deepEqual(Array.from(restored.plugin.store.settings().expandedBookmarkGroups), ["root"]);
+    remounted.querySelector(".ct-collapse-tree").click();
     assert.deepEqual(Array.from(restored.plugin.store.settings().expandedBookmarkGroups), []);
 });
 
@@ -796,8 +856,8 @@ test("a late sync read cannot replace a newer local bookmark edit", async t => {
     assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);
 });
 
-test("native sort notifications move only the affected rows in both trees without resetting scroll, focus or cards", async t => {
-    const {plugin, dom} = await pluginFor("desktop", {treeSections: {pinned: true}, expanded: ["box:/", "box:/a.sy", "box:/a/x.sy"]});
+test("native sort notifications reorder notebook and pinned trees while preserving scroll and focus", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {pinnedLayout: "tree", treeSections: {pinned: true}, expanded: ["box:/", "box:/a.sy", "box:/a/x.sy"]});
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
     const {document} = dom.window;
     const {store} = plugin;
@@ -837,6 +897,7 @@ test("native sort notifications move only the affected rows in both trees withou
     assert.deepEqual(reads, ["/a.sy", "/a/x.sy"]);
     assert.deepEqual(order(parent), ["y", "x"]);
     assert.deepEqual(order(pin), ["y", "x"]);
+    assert.deepEqual(order(root.querySelector('[data-tree-key="pin:a:box:/a/x.sy"]')), ["two", "one"]);
     assert.deepEqual(order(tree.querySelector('[data-tree-key="box:/a/x.sy"]')), ["two", "one"]);
     assert.deepEqual(cards(), ["y", "x"]);
     assert.ok(other.isConnected && parent.isConnected && pin.isConnected);
@@ -887,9 +948,9 @@ test("SiYuan's locked notebook switch updates mounted trees and only the native 
         await update.promise;
         unsubscribe();
     };
-    assert.deepEqual(labels(), ["工作", "资料"]);
+    assert.deepEqual(labels(), ["工作", "资料", "已关闭笔记本", "已关闭"]);
     await setVisibility(true);
-    assert.deepEqual(labels(), ["工作", "私人", "资料"]);
+    assert.deepEqual(labels(), ["工作", "私人", "资料", "已关闭笔记本", "已关闭"]);
     const row = root.querySelector('[data-tree-key="secret:/"]');
     assert.ok(row.querySelector('use[href="#iconLock"]'));
     assert.equal(row.getAttribute("aria-expanded"), null);
@@ -904,11 +965,11 @@ test("SiYuan's locked notebook switch updates mounted trees and only the native 
     assert.equal(calls.inputDialogs.length, 0);
     assert.equal(store.selection.notebookId, "a");
     await setVisibility(false);
-    assert.deepEqual(labels(), ["工作", "资料"]);
+    assert.deepEqual(labels(), ["工作", "资料", "已关闭笔记本", "已关闭"]);
     assert.deepEqual(reads, ["a"]);
 });
 
-test("Dock lock suspends only native tree clicks and all Dock entry points use the main editor", async t => {
+test("Dock entry points use the main editor without a separate lock control", async t => {
     const {plugin, calls, dom} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
     const {document} = dom.window;
@@ -930,15 +991,9 @@ test("Dock lock suspends only native tree clicks and all Dock entry points use t
     view.updateLayout(420);
     document.body.insertAdjacentHTML("beforeend", '<div class="sy__file"><ul data-url="box"><li data-node-id="p" data-path="/p.sy" data-type="navigation-file"><span class="b3-list-item__text">Parent</span></li></ul></div>');
     const native = document.querySelector(".b3-list-item__text");
-    view.moreToggle.click();
-    root.querySelector(".ct-lock-toggle").click();
-    assert.equal(view.lockIndicator.hidden, false);
-    native.click();
-    assert.equal(store.selection.path, "/");
     root.querySelector(".ct-card-main").click();
     root.querySelector(".ct-pinned-tree .ct-tree-row").click();
     root.querySelector(".ct-recent-open").click();
-    view.lockIndicator.click();
     native.click();
     await new Promise(setImmediate);
     assert.equal(store.selection.path, "/p.sy");

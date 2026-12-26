@@ -42,6 +42,18 @@ export class KernelAPI {
         return (data?.notebooks || []).filter(Boolean);
     }
 
+    async openNotebook(id, signal) {
+        await this.post("/api/notebook/openNotebook", {notebook: id}, signal);
+    }
+
+    async createNotebook(name, signal) {
+        return this.post("/api/notebook/createNotebook", {name}, signal);
+    }
+
+    async rebuildDataIndex(signal) {
+        return this.post("/api/system/rebuildDataIndex", {}, signal, {timeoutMs: 0});
+    }
+
     async recentDocs(signal, sortBy = "viewedAt") {
         const docs = await this.post("/api/storage/getRecentDocs", {
             sortBy: sortBy === "updated" ? "updated" : "viewedAt",
@@ -56,8 +68,13 @@ export class KernelAPI {
         }));
     }
 
-    async updatePinnedDoc(id, pinned, signal) {
-        await this.post("/api/filetree/updatePinnedDocs", {ids: [id], action: pinned ? "pin" : "unpin"}, signal);
+    async updatePinnedDoc(id, pinned, signal, position = {}) {
+        const body = {ids: [id], action: pinned ? "pin" : "unpin"};
+        if (pinned && position.targetID) {
+            body.targetID = position.targetID;
+            body.after = position.after === true;
+        }
+        await this.post("/api/filetree/updatePinnedDocs", body, signal);
     }
 
     async children(notebook, path, signal, reuse) {
