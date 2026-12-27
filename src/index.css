@@ -611,8 +611,14 @@
 }
 .ct-workspace.ct-arke .ct-tree-arrow svg { width: 14px; height: 14px; }
 .ct-workspace.ct-arke .ct-bookmark-tree .ct-tree-arrow--expanded svg { translate: 0 -1px; }
-.ct-workspace.ct-arke .ct-tree-row > :is(svg, .ct-tree-icon) { width: 17px; height: 17px; flex-basis: 17px; }
-.ct-workspace.ct-arke .ct-tree-icon { font-size: 15px; line-height: 17px; }
+.ct-workspace.ct-arke .ct-tree-row > :is(svg, .ct-tree-icon) { width: 17px; height: 17px; flex-basis: 17px; align-self: center; }
+.ct-workspace.ct-arke .ct-tree-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    font-size: 15px;
+    line-height: 1;
+}
 .ct-workspace.ct-arke .ct-tree-row > .ct-tree-text { min-width: 0; }
 .ct-workspace.ct-arke .ct-tree-row > .ct-tree-menu {
     display: inline-flex;
@@ -663,8 +669,8 @@
     display: inline-flex;
     align-items: center;
     justify-content: center;
+    align-self: center;
     line-height: 1;
-    transform: translateY(1px);
 }
 .ct-workspace.ct-arke .ct-pinned-tiles .ct-tree-row:hover { border-color: color-mix(in srgb, var(--ct-border), var(--ct-accent) 40%); }
 .ct-workspace.ct-arke .ct-pinned-tiles .ct-tree-text { text-overflow: clip; font-weight: 550; }
