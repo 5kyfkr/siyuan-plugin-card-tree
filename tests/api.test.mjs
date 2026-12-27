@@ -16,6 +16,11 @@ test("document actions and location use the matching kernel endpoints", async ()
     await api.updatePinnedDoc("doc-id", true);
     await api.updatePinnedDoc("doc-id", false);
     await api.openNotebook("closed-box");
+    await api.encryptedNotebookStatus();
+    await api.createEncryptedNotebook("私人", "secret");
+    await api.setDocumentSortMode("doc-id", 6);
+    await api.setNotebookSortMode("box", 15);
+    await api.setGlobalTreeSortMode(4);
     await api.recentDocs(undefined, "updated");
     await api.recentDocs(undefined, "invalid");
 
@@ -26,6 +31,11 @@ test("document actions and location use the matching kernel endpoints", async ()
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "pin"}},
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "unpin"}},
         {endpoint: "/api/notebook/openNotebook", body: {notebook: "closed-box"}},
+        {endpoint: "/api/notebook/getEncryptedNotebookStatus", body: {}},
+        {endpoint: "/api/notebook/createEncryptedNotebook", body: {name: "私人", password: "secret"}},
+        {endpoint: "/api/filetree/setDocSortMode", body: {id: "doc-id", sortMode: 6}},
+        {endpoint: "/api/notebook/setNotebookConf", body: {notebook: "box", conf: {sortMode: 15}}},
+        {endpoint: "/api/setting/patch", body: {fileTree: {sort: 4}}},
         {endpoint: "/api/storage/getRecentDocs", body: {sortBy: "updated"}},
         {endpoint: "/api/storage/getRecentDocs", body: {sortBy: "viewedAt"}},
     ]);
@@ -63,6 +73,36 @@ test("sorting reuses folder metadata and rereads attributes only if the document
     const changed = await api.children("box", "/", undefined, docs);
     assert.equal(changed[1].id, "c");
     assert.equal(requests.at(-1), "/api/attr/batchGetBlockAttrs");
+});
+
+test("document branches preserve effective sorting metadata, including empty branches", async () => {
+    const api = new KernelAPI();
+    api.post = async () => ({effectiveSortMode: 6, files: [{id: "a"}, {id: "b"}]});
+    const previous = [{id: "b", folder: true}, {id: "a", folder: false}];
+    const result = await api.childrenWithMetadata("box", "/", undefined, previous);
+    assert.deepEqual(result, {docs: [previous[1], previous[0]], effectiveSortMode: 6});
+    api.post = async () => ({effectiveSortMode: 6, files: []});
+    assert.deepEqual(await api.childrenWithMetadata("box", "/empty.sy"), {docs: [], effectiveSortMode: 6});
+});
+
+test("native document reorder previews conflicts before applying a sibling move", async () => {
+    const requests = [];
+    const api = new KernelAPI();
+    api.post = async (endpoint, body) => {
+        requests.push({endpoint, body});
+        return body.preview ? {changed: true, conflict: false} : {changed: true, notebook: "box", parentPath: "/"};
+    };
+    await api.reorderDocuments("a", "b", true);
+    assert.deepEqual(requests, [
+        {endpoint: "/api/filetree/reorderDocs", body: {
+            sourceIDs: ["a"], targetID: "b", position: "after", respectSort: true, preview: true,
+        }},
+        {endpoint: "/api/filetree/reorderDocs", body: {
+            sourceIDs: ["a"], targetID: "b", position: "after", respectSort: true,
+        }},
+    ]);
+    api.post = async () => ({changed: false, conflict: true});
+    await assert.rejects(api.reorderDocuments("a", "b", false), /排序规则已变化/);
 });
 
 test("folder metadata shares Folio's attribute and ordinary branches survive a read failure", async () => {

@@ -7,7 +7,7 @@ import {JSDOM} from "jsdom";
 const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: false, format: "cjs", external: ["siyuan"]});
 
 async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
-    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], menus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
     let allEditors = [];
     let storedSettings = settings;
@@ -34,13 +34,26 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         constructor(options) {
             this.options = options;
             this.root = dom.window.document.createElement("div");
-            this.element = {querySelector: () => this.root};
+            this.root.innerHTML = options.content || "";
+            this.element = {querySelector: selector => selector === ".ct-dialog-root" ? this.root : this.root.querySelector(selector)};
             calls.dialogs.push(this);
         }
-        destroy() { this.options.destroyCallback(); }
+        destroy() { this.options.destroyCallback?.(); }
+    }
+    class Menu {
+        constructor(id, closeCallback, independent) {
+            this.id = id;
+            this.closeCallback = closeCallback;
+            this.independent = independent;
+            this.items = [];
+            calls.menus.push(this);
+        }
+        addItem(item) { this.items.push(item); return item; }
+        open(position) { this.position = position; }
+        close() { this.closed = true; this.closeCallback?.(); }
     }
     const siyuan = {
-        Plugin, Dialog,
+        Plugin, Dialog, Menu,
         Setting: class {
             items = [];
             constructor(options) { this.options = options; }
@@ -95,6 +108,7 @@ test("mobile clients open a workspace and documents without calling the desktop 
         const {plugin, calls, dom} = await pluginFor(frontend);
         t.after(async () => { await plugin.onunload(); dom.window.close(); });
         assert.equal(calls.tabs.length, 0);
+        assert.equal(calls.commands.find(command => command.langKey === "openCardTree").langText, "打开卡片文档树页签");
         plugin.openWorkspace();
         plugin.openWorkspace();
         assert.equal(calls.dialogs.length, 1);
@@ -111,6 +125,8 @@ test("docks use the frontend layout and update their own font size immediately",
     for (const frontend of ["desktop", "mobile", "browser-mobile"]) {
         const {plugin, calls, dom} = await pluginFor(frontend);
         t.after(async () => { await plugin.onunload(); dom.window.close(); });
+        assert.equal(calls.docks[0].config.title, "卡片文档树");
+        assert.equal(calls.docks[0].config.hotkey, "");
         const element = dom.window.document.createElement("div");
         const mobile = frontend !== "desktop";
         calls.docks[0].init.call({element});
@@ -147,6 +163,95 @@ test("docks use the frontend layout and update their own font size immediately",
         calls.docks[0].destroy.call({element});
         assert.equal(element.hasAttribute("data-compact-layout"), false);
     }
+});
+
+test("the More menu creates an encrypted notebook without persisting its password", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.store.api.encryptedNotebookStatus = async () => ({enabled: true, state: "Enabled"});
+    let created;
+    let selected;
+    plugin.store.api.createEncryptedNotebook = async (...args) => {
+        created = args;
+        return {notebook: {id: "encrypted", name: "私人"}};
+    };
+    plugin.store.refresh = async selection => { selected = selection; };
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "dock");
+    const view = plugin.views.get(root);
+    view.setMoreOpen(true);
+    const action = root.querySelector(".ct-create-encrypted-notebook");
+    assert.equal(action.hidden, false);
+    action.click();
+    await new Promise(setImmediate);
+
+    const dialog = calls.dialogs.at(-1);
+    const form = dialog.root.querySelector(".ct-encrypted-notebook-dialog");
+    form.querySelector(".ct-encrypted-notebook-name").value = " 私人 ";
+    form.querySelector(".ct-encrypted-notebook-password").value = "secret";
+    form.querySelector(".ct-encrypted-notebook-confirm").value = "secret";
+    form.querySelector(".ct-encrypted-notebook-submit").click();
+    await new Promise(setImmediate);
+    await new Promise(setImmediate);
+
+    assert.deepEqual(created.slice(0, 2), ["私人", "secret"]);
+    assert.equal(selected.notebookId, "encrypted");
+    assert.equal(selected.path, "/");
+    assert.equal(selected.title, "私人");
+    assert.equal(selected.id, "");
+    assert.equal(form.querySelector(".ct-encrypted-notebook-password").value, "");
+    assert.equal(form.querySelector(".ct-encrypted-notebook-confirm").value, "");
+    assert.equal(calls.messages.at(-1).message, "加密笔记本已创建");
+});
+
+test("the encrypted notebook action explains when encryption is disabled", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.store.api.encryptedNotebookStatus = async () => ({enabled: false, state: "Disabled"});
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "dock");
+    root.querySelector(".ct-create-encrypted-notebook").click();
+    await new Promise(setImmediate);
+    assert.equal(calls.dialogs.length, 0);
+    assert.equal(calls.messages.at(-1).message, "请先在思源设置中启用加密笔记本");
+});
+
+test("tree sorting opens SiYuan's native menu and applies the selected sort mode", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    dom.window.siyuan = {languages: {fileNameASC: "原生文件名升序"}, config: {fileTree: {sort: 6}}};
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "dock");
+    const view = plugin.views.get(root);
+    const doc = {id: "doc", notebookId: "box", path: "/doc.sy", title: "文档", childrenSortMode: 6};
+    plugin.store.notebooks = [{id: "box", name: "知识库"}];
+    plugin.store.documents.set("box:/doc.sy", doc);
+    plugin.store.selection = plugin.store.documentSelection(doc);
+    view.renderContext();
+    const trigger = root.querySelector(".ct-tree-sort-open");
+    assert.equal(trigger.hidden, false);
+    trigger.getBoundingClientRect = () => ({left: 12, bottom: 34, width: 20, height: 22});
+    const selected = [];
+    plugin.store.setGlobalTreeSortMode = async mode => selected.push(mode);
+
+    trigger.click();
+    const menu = calls.menus.at(-1);
+    assert.equal(menu.id, "card-tree-sort");
+    assert.equal(menu.independent, true);
+    assert.deepEqual([menu.position.x, menu.position.y, menu.position.w, menu.position.h], [12, 34, 20, 22]);
+    assert.equal(menu.position.target, trigger);
+    const natural = menu.items.find(item => item.id === "fileNameASC");
+    const custom = menu.items.find(item => item.id === "customSort");
+    const inherit = menu.items.find(item => item.id === "sortByParent");
+    assert.equal(natural.label, "原生文件名升序");
+    assert.equal(custom.checked, true);
+    assert.equal(Object.hasOwn(custom, "current"), false);
+    assert.equal(inherit, undefined);
+    assert.equal(menu.items.some(item => item.id === "sortByFiletree" || item.id === "sortByParent"), false);
+    await custom.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(selected, [6]);
+    await plugin.onunload();
 });
 
 test("tree row spacing updates both views, validates input and survives a reload", async t => {
@@ -252,6 +357,147 @@ test("automatic tree expansion is opt-in and persists across desktop and mobile"
     assert.equal(mobile.plugin.store.autoExpandTree, false);
 });
 
+test("following the active document tab is opt-in and persists across reloads", async t => {
+    const getToggle = plugin => plugin.setting.items.find(item => item.title === "跟随当前页签展开文档树").createActionElement();
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const toggle = dom.window.document.body.appendChild(getToggle(plugin));
+    assert.equal(toggle.checked, false);
+    toggle.click();
+    assert.equal(plugin.store.followActiveTab, true);
+    await plugin.flushSettings();
+    const mobile = await pluginFor("mobile", calls.saved.at(-1).data);
+    t.after(async () => { await mobile.plugin.onunload(); mobile.dom.window.close(); });
+    const restored = dom.window.document.body.appendChild(getToggle(mobile.plugin));
+    assert.equal(restored.checked, true);
+    restored.click();
+    assert.equal(mobile.plugin.store.followActiveTab, false);
+});
+
+test("restoring the tree on tab switches defaults on and persists independently of tab following", async t => {
+    const getToggle = plugin => plugin.setting.items.find(item => item.title === "切换页签时恢复展开状态").createActionElement();
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    assert.equal(plugin.store.followActiveTab, false);
+    const toggle = dom.window.document.body.appendChild(getToggle(plugin));
+    assert.equal(toggle.checked, true);
+    toggle.click();
+    assert.equal(plugin.store.restoreTreeAfterTabSwitch, false);
+    plugin.store.setFollowActiveTab(true);
+    await plugin.flushSettings();
+    const mobile = await pluginFor("mobile", calls.saved.at(-1).data);
+    t.after(async () => { await mobile.plugin.onunload(); mobile.dom.window.close(); });
+    assert.equal(mobile.plugin.store.followActiveTab, true);
+    const restored = mobile.dom.window.document.body.appendChild(getToggle(mobile.plugin));
+    assert.equal(restored.checked, false);
+    restored.click();
+    assert.equal(mobile.plugin.store.restoreTreeAfterTabSwitch, true);
+    await mobile.plugin.flushSettings();
+    assert.equal(mobile.calls.saved.at(-1).data.restoreTreeAfterTabSwitch, true);
+});
+
+test("the tree restoration setting hides its whole row until tab following is enabled", async t => {
+    for (const frontend of ["desktop", "mobile"]) {
+        const {plugin, calls, dom} = await pluginFor(frontend);
+        t.after(async () => { await plugin.onunload(); dom.window.close(); });
+        const renderSettings = async () => {
+            const content = dom.window.document.createElement("div");
+            for (const title of ["跟随当前页签展开文档树", "切换页签时恢复展开状态"]) {
+                const item = plugin.setting.items.find(item => item.title === title);
+                const input = item.createActionElement();
+                const row = dom.window.document.createElement("label");
+                row.className = "fn__flex b3-label";
+                const text = dom.window.document.createElement("div");
+                text.textContent = item.title + item.description;
+                row.append(text, input);
+                content.append(row);
+            }
+            dom.window.document.body.append(content);
+            await Promise.resolve();
+            const [follow, restore] = content.querySelectorAll("input");
+            return {content, follow, restore, row: restore.closest(".b3-label")};
+        };
+        const first = await renderSettings();
+        assert.equal(first.row.classList.contains("fn__none"), true);
+        assert.equal(first.restore.checked, true);
+
+        first.follow.click();
+        assert.equal(first.row.classList.contains("fn__none"), false);
+        first.restore.click();
+        assert.equal(plugin.store.restoreTreeAfterTabSwitch, false);
+        first.follow.click();
+        assert.equal(first.row.classList.contains("fn__none"), true);
+        assert.equal(plugin.store.restoreTreeAfterTabSwitch, false);
+        await plugin.flushSettings();
+        assert.equal(calls.saved.at(-1).data.followActiveTab, false);
+        assert.equal(calls.saved.at(-1).data.restoreTreeAfterTabSwitch, false);
+
+        first.content.remove();
+        const reopened = await renderSettings();
+        assert.equal(reopened.row.classList.contains("fn__none"), true);
+        assert.equal(reopened.restore.checked, false);
+        reopened.follow.click();
+        assert.equal(reopened.row.classList.contains("fn__none"), false);
+        assert.equal(reopened.restore.checked, false);
+
+        reopened.content.remove();
+        const enabled = await renderSettings();
+        assert.equal(enabled.row.classList.contains("fn__none"), false);
+        enabled.follow.click();
+        assert.equal(enabled.row.classList.contains("fn__none"), true);
+    }
+});
+
+test("minimum card entry depth is configurable and persists across reloads", async t => {
+    const getSelect = plugin => plugin.setting.items.find(item => item.title === "卡片页进入层级").createActionElement();
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const select = dom.window.document.body.appendChild(getSelect(plugin));
+    assert.equal(select.value, "1");
+    assert.equal(select.options.length, 10);
+    select.value = "3";
+    select.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(plugin.store.minCardEntryDepth, 3);
+    await plugin.flushSettings();
+    assert.equal(calls.saved.at(-1).data.minCardEntryDepth, 3);
+
+    const restored = await pluginFor("mobile", calls.saved.at(-1).data);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    assert.equal(getSelect(restored.plugin).value, "3");
+});
+
+test("switching SiYuan document tabs follows the tree without changing card selection or editor focus", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {followActiveTab: true});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "tab");
+    const view = plugin.views.get(root);
+    const selection = {id: "old", notebookId: "box", path: "/old.sy", title: "Old"};
+    plugin.store.selection = selection;
+    const target = {id: "current", notebookId: "box", path: "/parent/current.sy", title: "Current"};
+    const located = [];
+    const revealed = [];
+    plugin.store.locateDocument = async (...args) => {
+        located.push(args);
+        return target;
+    };
+    view.focusTreeDocument = (...args) => revealed.push(args);
+
+    plugin.eventBus.emit("switch-protyle", {protyle: {block: {rootID: "current"}, notebookId: "box"}});
+    await new Promise(resolve => setTimeout(resolve, 160));
+
+    assert.equal(located.length, 1);
+    assert.deepEqual(located[0].slice(0, 2), ["current", "box"]);
+    assert.equal(located[0][2].treeOnly, true);
+    assert.equal(located[0][2].followTab, true);
+    assert.equal(typeof located[0][2].isCurrent, "function");
+    assert.equal(located[0][2].isCurrent(), true);
+    assert.equal(revealed.length, 1);
+    assert.equal(revealed[0][0], target);
+    assert.deepEqual({...revealed[0][1]}, {focus: false});
+    assert.equal(plugin.store.selection, selection);
+});
+
 test("locating in the narrow tree reveals the editor document without navigating the cards", async t => {
     const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop", {treeSections: {notebooks: false}});
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -260,6 +506,9 @@ test("locating in the narrow tree reveals the editor document without navigating
     const leaf = {id: "b", title: "Leaf", notebookId: "box", path: "/a/b.sy"};
     store.setNotebooks([{id: "box", name: "Notebook"}]);
     store.api.children = async (_, path) => path === "/" ? [parent] : [leaf];
+    store.api.childrenWithMetadata = async (notebook, path, signal, reuse) => ({
+        docs: await store.api.children(notebook, path, signal, reuse), effectiveSortMode: null,
+    });
     store.api.blockInfo = async () => ({box: "box", path: leaf.path});
     store.api.recentDocs = async () => [];
     store.api.preview = async () => ({content: ""});
@@ -840,6 +1089,56 @@ test("saving view preferences does not replace newer bookmarks already on disk",
     assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["remote"]);
 });
 
+test("bookmark card preferences survive a desktop-to-mobile reload and preserve newer bookmark data", async t => {
+    const initial = {id: "reading", name: "Reading", docs: []};
+    const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {bookmarkGroups: [initial]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const root = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    plugin.mount(root, "tab");
+    await plugin.views.get(root).selectBookmarkGroup(initial.id);
+    const change = (name, value) => {
+        const select = root.querySelector(`.ct-${name}-select`);
+        select.value = value;
+        select.dispatchEvent(new dom.window.Event("change"));
+    };
+    change("layout", "list");
+    change("density", "compact");
+    change("sort", "title");
+    change("grouping", "month");
+    plugin.store.setCardLayout("masonry", true, true);
+    plugin.store.setCardGrouping("week", true, true);
+    setStoredSettings({bookmarkGroups: [{...initial, name: "Remote name"}]});
+    await plugin.flushSettings();
+    const settings = calls.saved.at(-1).data;
+    assert.equal(settings.cardDensity, "standard");
+    assert.equal(settings.sort, "tree");
+    assert.equal(settings.wideCardLayout, "grid");
+    assert.equal(settings.wideCardGrouping, "none");
+    assert.equal(settings.bookmarkGroups[0].name, "Remote name");
+    assert.deepEqual({...settings.bookmarkCardPreferences}, {
+        sort: "title", cardDensity: "compact", wideCardLayout: "list", narrowCardLayout: "masonry",
+        wideCardGrouping: "month", narrowCardGrouping: "week",
+    });
+
+    const restored = await pluginFor("mobile", settings);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    const mobileRoot = restored.dom.window.document.body.appendChild(restored.dom.window.document.createElement("div"));
+    restored.plugin.mount(mobileRoot, "mobile");
+    await new Promise(setImmediate);
+    const view = restored.plugin.views.get(mobileRoot);
+    assert.equal(view.bookmarkGroupId, initial.id);
+    assert.equal(mobileRoot.dataset.layout, "masonry");
+    assert.equal(mobileRoot.dataset.cardDensity, "compact");
+    assert.equal(mobileRoot.dataset.grouping, "week");
+    assert.equal(view.sortSelect.value, "title");
+    assert.equal(view.densitySelect.value, "compact");
+    view.leaveBookmarkGroup();
+    assert.equal(mobileRoot.dataset.layout, "list");
+    assert.equal(mobileRoot.dataset.cardDensity, "standard");
+    assert.equal(mobileRoot.dataset.grouping, "none");
+    assert.equal(view.sortSelect.value, "tree");
+});
+
 test("a late sync read cannot replace a newer local bookmark edit", async t => {
     const initial = {id: "group", name: "阅读", docs: ["old"]};
     const {plugin, calls, dom} = await pluginFor("desktop", {bookmarkGroups: [initial]});
@@ -872,6 +1171,9 @@ test("native sort notifications reorder notebook and pinned trees while preservi
     store.start = Object.getPrototypeOf(store).start.bind(store);
     store.api.notebooks = async () => [{id: "box", name: "Notebook"}];
     store.api.children = async (_, path) => { reads.push(path); return branches[path].slice(); };
+    store.api.childrenWithMetadata = async (notebook, path, signal, reuse) => ({
+        docs: await store.api.children(notebook, path, signal, reuse), effectiveSortMode: null,
+    });
     store.api.preview = async () => ({content: "preview"});
     store.api.pinnedDocs = async () => [a];
     store.api.recentDocs = async () => [];

@@ -1,6 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {CardTreeStore} from "../src/store.js";
+import {parentPath} from "../src/content.js";
 
 function fakeAPI() {
     const calls = [];
@@ -18,6 +19,31 @@ function fakeAPI() {
         async preview(doc) { calls.push(["preview", doc.id]); return {content: `<p>${doc.title} 摘要</p>`}; },
     };
     return api;
+}
+
+function tabFollowAPI() {
+    const documents = [
+        ["box", "a", "/a.sy"],
+        ["box", "a1", "/a/a1.sy"],
+        ["box", "leaf", "/a/a1/leaf.sy"],
+        ["box", "a2", "/a/a2.sy"],
+        ["box", "second", "/a/a2/second.sy"],
+        ["box", "b", "/b.sy"],
+        ["box", "b1", "/b/b1.sy"],
+        ["other", "c", "/c.sy"],
+        ["other", "c1", "/c/c1.sy"],
+    ].map(([notebookId, id, path]) => ({notebookId, id, path, title: id}));
+    return {
+        async notebooks() { return [{id: "box", name: "Notebook"}, {id: "other", name: "Other"}]; },
+        async children(notebookId, path) {
+            return documents.filter(doc => doc.notebookId === notebookId && parentPath(doc.path) === path);
+        },
+        async blockInfo(id) {
+            const doc = documents.find(doc => doc.id === id);
+            return doc ? {box: doc.notebookId, path: doc.path} : null;
+        },
+        async preview() { return {content: ""}; },
+    };
 }
 
 test("restoring an expanded locked notebook skips its documents and selects the first readable root", async () => {
@@ -134,6 +160,94 @@ test("a second sort waits for the first response and leaves the latest kernel or
     store.dispose();
 });
 
+test("bookmark documents reorder inside their saved group order", () => {
+    const saved = [];
+    const store = new CardTreeStore(fakeAPI(), {bookmarkGroups: [
+        {id: "group", name: "收藏", docs: ["a", "missing", "b"]},
+    ]}, (settings, bookmarksChanged) => saved.push({settings, bookmarksChanged}));
+    assert.equal(store.reorderBookmarkDocument("group", "a", "b", true), true);
+    assert.deepEqual(store.bookmarkGroup("group").docs, ["missing", "b", "a"]);
+    assert.equal(saved.at(-1).bookmarksChanged, true);
+    assert.equal(store.reorderBookmarkDocument("group", "a", "a", false), false);
+    store.dispose();
+});
+
+test("tree sort configuration applies to the selected notebook or document branch", async () => {
+    const api = fakeAPI();
+    const modes = new Map([["/", 0], ["/a.sy", 1]]);
+    const calls = [];
+    api.childrenWithMetadata = async (notebook, path, signal, reuse) => ({
+        docs: await api.children(notebook, path, signal, reuse),
+        effectiveSortMode: modes.get(path) ?? 0,
+    });
+    api.setNotebookSortMode = async (notebook, mode) => {
+        calls.push(["notebook", notebook, mode]);
+        modes.set("/", mode === 15 ? 0 : mode);
+    };
+    api.setDocumentSortMode = async (id, mode) => {
+        calls.push(["document", id, mode]);
+        modes.set("/a.sy", mode === null ? 0 : mode);
+        return {effectiveSortMode: modes.get("/a.sy")};
+    };
+    const store = new CardTreeStore(api);
+    await store.start();
+    assert.deepEqual(store.treeSortConfiguration(), {kind: "notebook", id: "box", mode: undefined});
+    await store.setTreeSortMode(6);
+    assert.deepEqual(calls, [["notebook", "box", 6]]);
+    assert.equal(store.branchSortModes.get("box:/"), 6);
+
+    await store.select(store.documentSelection(store.cards[0]));
+    assert.deepEqual(store.treeSortConfiguration(), {kind: "document", id: "a", mode: null});
+    await store.setTreeSortMode(6);
+    assert.deepEqual(calls.at(-1), ["document", "a", 6]);
+    assert.equal(store.branchSortModes.get("box:/a.sy"), 6);
+    assert.equal(store.documents.get("box:/a.sy").childrenSortMode, 6);
+    store.dispose();
+});
+
+test("global tree sorting updates SiYuan's file-tree setting from every selection depth", async () => {
+    const api = fakeAPI();
+    const calls = [];
+    api.setGlobalTreeSortMode = async mode => calls.push(mode);
+    const store = new CardTreeStore(api);
+    await store.start();
+    await store.select(store.documentSelection(store.cards[0]));
+    assert.equal(await store.setGlobalTreeSortMode(4), true);
+    assert.deepEqual(calls, [4]);
+    assert.equal(store.branchSortModes.has("box:/"), false);
+    assert.equal(store.documents.get("box:/a.sy").childrenSortMode, undefined);
+    assert.equal(await store.setGlobalTreeSortMode(15), false);
+    assert.deepEqual(calls, [4]);
+    store.dispose();
+});
+
+test("document tree reorder requires custom sort and refreshes the same sibling branch", async () => {
+    const api = fakeAPI();
+    const order = [
+        {id: "a", notebookId: "box", path: "/a.sy", title: "项目", subFileCount: 0},
+        {id: "b", notebookId: "box", path: "/b.sy", title: "读书", subFileCount: 0},
+    ];
+    const calls = [];
+    api.children = async (notebook, path) => path === "/" ? [...order] : [];
+    api.childrenWithMetadata = async (notebook, path) => ({docs: await api.children(notebook, path), effectiveSortMode: 6});
+    api.reorderDocuments = async (source, target, after) => {
+        calls.push([source, target, after]);
+        const [moved] = order.splice(order.findIndex(doc => doc.id === source), 1);
+        let insert = order.findIndex(doc => doc.id === target) + Number(after);
+        order.splice(insert, 0, moved);
+        return {changed: true};
+    };
+    const store = new CardTreeStore(api);
+    await store.start();
+    assert.equal(await store.reorderTreeDocument("a", "b", true, "box:/"), true);
+    assert.deepEqual(calls, [["a", "b", true]]);
+    assert.deepEqual(store.cards.map(doc => doc.id), ["b", "a"]);
+    store.branchSortModes.set("box:/", 0);
+    assert.equal(await store.reorderTreeDocument("b", "a", false, "box:/"), false);
+    assert.equal(calls.length, 1);
+    store.dispose();
+});
+
 test("visible card sorting and title filtering are local to the selected branch", async () => {
     const store = new CardTreeStore(fakeAPI(), {}, () => {});
     await store.start();
@@ -206,6 +320,99 @@ test("grouping migrates the old timeline and preserves the regular view for each
     assert.equal(independent.narrowCardGrouping, "none");
 });
 
+test("bookmark card preferences inherit normalized legacy values once and remain independent", () => {
+    const saved = [];
+    const store = new CardTreeStore({}, {sort: "title", cardDensity: "compact", timeline: true, mobileLayout: "masonry"},
+        settings => saved.push(settings));
+    const inherited = {
+        sort: "title", cardDensity: "compact", wideCardLayout: "list", narrowCardLayout: "masonry",
+        wideCardGrouping: "day", narrowCardGrouping: "day",
+    };
+    assert.deepEqual(store.bookmarkCardPreferences, inherited);
+    store.setSort("updated");
+    store.setCardDensity("standard");
+    store.setCardLayout("grid");
+    store.setCardLayout("list", true);
+    store.setCardGrouping("none");
+    store.setCardGrouping("month", true);
+    assert.deepEqual(store.bookmarkCardPreferences, inherited);
+    const restored = new CardTreeStore({}, saved.at(-1));
+    assert.deepEqual(restored.bookmarkCardPreferences, inherited);
+    assert.equal(restored.sort, "updated");
+    assert.equal(restored.cardDensity, "standard");
+    assert.equal(restored.wideCardLayout, "grid");
+    assert.equal(restored.narrowCardLayout, "list");
+    assert.equal(restored.wideCardGrouping, "none");
+    assert.equal(restored.narrowCardGrouping, "month");
+});
+
+test("bookmark preference setters persist validated values without changing documents or bookmark data", () => {
+    const saved = [];
+    const changes = [];
+    const groups = [{id: "g", name: "Bookmarks", docs: ["a"]}];
+    const store = new CardTreeStore({}, {bookmarkGroups: groups}, (settings, bookmarksChanged) => saved.push({settings, bookmarksChanged}));
+    store.subscribe(change => changes.push(change));
+    const snapshot = store.settings();
+    store.setSort("title", true);
+    store.setCardDensity("compact", true);
+    store.setCardLayout("list", false, true);
+    store.setCardLayout("masonry", true, true);
+    store.setCardGrouping("month", false, true);
+    store.setCardGrouping("color", true, true);
+    const preferences = {
+        sort: "title", cardDensity: "compact", wideCardLayout: "list", narrowCardLayout: "masonry",
+        wideCardGrouping: "month", narrowCardGrouping: "color",
+    };
+    assert.deepEqual(store.cardPreferences(true), preferences);
+    for (const [key, value] of Object.entries(snapshot.bookmarkCardPreferences)) {
+        assert.equal(store.cardPreferences()[key], value);
+    }
+    assert.equal(store.bookmarkGroups[0], groups[0]);
+    assert.equal(saved.length, 6);
+    assert.ok(saved.every(item => item.bookmarksChanged === false));
+    assert.ok(changes.every(change => change.cardScope === "bookmarks"));
+    assert.equal(changes[0].cards, true);
+    assert.equal(changes[1].settings, true);
+    assert.ok(changes.slice(2).every(change => change.cardLayout));
+    assert.equal(snapshot.bookmarkCardPreferences.sort, "tree");
+    assert.equal(saved[0].settings.bookmarkCardPreferences.cardDensity, "standard");
+    const restored = new CardTreeStore({}, saved.at(-1).settings);
+    assert.deepEqual(restored.bookmarkCardPreferences, preferences);
+
+    store.setSort("unknown", true);
+    store.setCardDensity("dense", true);
+    store.setCardLayout("masonry", false, true);
+    store.setCardLayout("grid", true, true);
+    store.setCardGrouping("unknown", false, true);
+    store.setCardPreference("constructor", "bad", true);
+    store.setSort("title", true);
+    assert.equal(saved.length, 6);
+    assert.deepEqual(store.bookmarkCardPreferences, preferences);
+});
+
+test("saved bookmark preferences normalize each invalid field independently", () => {
+    const store = new CardTreeStore({}, {
+        sort: "updated", cardDensity: "compact", wideCardLayout: "list", narrowCardLayout: "masonry",
+        wideCardGrouping: "week", narrowCardGrouping: "month",
+        bookmarkCardPreferences: {
+            sort: "tree", cardDensity: "dense", wideCardLayout: "masonry", narrowCardLayout: "grid",
+            wideCardGrouping: "color", narrowCardGrouping: "unknown", extra: true,
+        },
+    });
+    assert.deepEqual(store.bookmarkCardPreferences, {
+        sort: "tree", cardDensity: "compact", wideCardLayout: "list", narrowCardLayout: "masonry",
+        wideCardGrouping: "color", narrowCardGrouping: "month",
+    });
+    const settings = store.settings();
+    settings.bookmarkCardPreferences.sort = "title";
+    assert.equal(store.bookmarkCardPreferences.sort, "tree");
+    for (const invalid of [null, false, [], "invalid"]) {
+        const restored = new CardTreeStore({}, {bookmarkCardPreferences: invalid});
+        assert.equal(restored.bookmarkCardPreferences.sort, "tree");
+        assert.equal(restored.bookmarkCardPreferences.wideCardLayout, "grid");
+    }
+});
+
 test("creating a child document refreshes its parent branch", async () => {
     const api = fakeAPI();
     api.created = [];
@@ -242,6 +449,180 @@ test("locating a document loads and expands only its ancestor branches", async (
     assert.deepEqual(store.cards.map(doc => doc.id), ["a1"]);
     assert.equal(store.expanded.has("box:/"), true);
     assert.equal(store.expanded.has("box:/a.sy"), true);
+});
+
+test("a stale current-tab locate stops before expanding an outdated path", async () => {
+    const api = fakeAPI();
+    let resolveInfo;
+    let current = true;
+    api.blockInfo = () => new Promise(resolve => { resolveInfo = resolve; });
+    const store = new CardTreeStore(api);
+    store.notebooks = [{id: "box", name: "Knowledge"}];
+    store.treeSections.notebooks = false;
+
+    const pending = store.locateDocument("a1", "box", {treeOnly: true, isCurrent: () => current});
+    await new Promise(setImmediate);
+    current = false;
+    resolveInfo({box: "box", path: "/a/a1.sy"});
+
+    assert.equal(await pending, null);
+    assert.equal(store.expanded.size, 0);
+    assert.equal(store.treeSections.notebooks, false);
+});
+
+test("tab following restores automatic paths while preserving the original tree across shared parents and notebooks", async () => {
+    const store = new CardTreeStore(tabFollowAPI(), {expanded: ["box:/", "box:/b.sy"]});
+    await store.start();
+    const selection = store.selection;
+    const cards = store.cards;
+    const options = {treeOnly: true, followTab: true};
+    store.treeSections.notebooks = false;
+
+    assert.equal((await store.locateDocument("leaf", "box", options)).id, "leaf");
+    assert.deepEqual([...store.expanded].sort(), ["box:/", "box:/a.sy", "box:/a/a1.sy", "box:/b.sy"]);
+    assert.deepEqual(store.settings().expanded, ["box:/", "box:/b.sy"]);
+    assert.equal(store.treeSections.notebooks, true);
+    const restored = new CardTreeStore(tabFollowAPI(), store.settings());
+    assert.deepEqual([...restored.expanded], ["box:/", "box:/b.sy"]);
+
+    await store.locateDocument("second", "box", options);
+    assert.deepEqual([...store.expanded].sort(), ["box:/", "box:/a.sy", "box:/a/a2.sy", "box:/b.sy"]);
+    await store.locateDocument("c1", "other", options);
+    assert.deepEqual([...store.expanded].sort(), ["box:/", "box:/b.sy", "other:/", "other:/c.sy"]);
+    await store.locateDocument("a", "box", options);
+    assert.deepEqual([...store.expanded], ["box:/", "box:/b.sy"]);
+    assert.equal(store.selection, selection);
+    assert.equal(store.cards, cards);
+    store.dispose();
+    restored.dispose();
+});
+
+test("manual expansion and manual collapse followed by reopening retain their ancestor paths", async () => {
+    for (const initiallyFollowed of ["a1", "leaf"]) {
+        const store = new CardTreeStore(tabFollowAPI());
+        await store.start();
+        const options = {treeOnly: true, followTab: true};
+        await store.locateDocument(initiallyFollowed, "box", options);
+        if (initiallyFollowed === "leaf") await store.toggle("box", "/a/a1.sy");
+        await store.toggle("box", "/a/a1.sy");
+        await store.locateDocument("c1", "other", options);
+        assert.deepEqual([...store.expanded].sort(), ["box:/", "box:/a.sy", "box:/a/a1.sy", "other:/", "other:/c.sy"]);
+        assert.deepEqual(store.settings().expanded, ["box:/", "box:/a.sy", "box:/a/a1.sy"]);
+        store.dispose();
+    }
+});
+
+test("explicit document location and card navigation can retain a path opened by tab following", async () => {
+    for (const action of ["locate", "cards"]) {
+        const store = new CardTreeStore(tabFollowAPI());
+        await store.start();
+        const options = {treeOnly: true, followTab: true};
+        await store.locateDocument("leaf", "box", options);
+        if (action === "locate") await store.locateDocument("leaf", "box", {treeOnly: true});
+        else {
+            store.setAutoExpandTree(true);
+            const doc = store.documents.get("box:/a/a1/leaf.sy");
+            await store.select(store.documentSelection(doc));
+        }
+        await store.locateDocument("c1", "other", options);
+        assert.equal(store.expanded.has("box:/a.sy"), true);
+        assert.equal(store.expanded.has("box:/a/a1.sy"), true);
+        assert.deepEqual(store.settings().expanded, ["box:/", "box:/a.sy", "box:/a/a1.sy"]);
+        store.dispose();
+    }
+});
+
+test("disabling restoration keeps accumulated paths and disabling either switch preserves the visible tree", async () => {
+    const options = {treeOnly: true, followTab: true};
+    const store = new CardTreeStore(tabFollowAPI(), {restoreTreeAfterTabSwitch: false});
+    await store.start();
+    await store.locateDocument("leaf", "box", options);
+    await store.locateDocument("c1", "other", options);
+    assert.deepEqual([...store.expanded].sort(), ["box:/", "box:/a.sy", "box:/a/a1.sy", "other:/", "other:/c.sy"]);
+    assert.deepEqual(store.settings().expanded, [...store.expanded]);
+    assert.equal(store.settings().restoreTreeAfterTabSwitch, false);
+    store.dispose();
+
+    for (const setter of ["setRestoreTreeAfterTabSwitch", "setFollowActiveTab"]) {
+        const store = new CardTreeStore(tabFollowAPI(), {followActiveTab: true});
+        await store.start();
+        await store.locateDocument("leaf", "box", options);
+        const expanded = [...store.expanded];
+        store[setter](false);
+        assert.deepEqual([...store.expanded], expanded);
+        assert.deepEqual(store.settings().expanded, expanded);
+        store[setter](true);
+        await store.locateDocument("c1", "other", options);
+        assert.equal(store.expanded.has("box:/a/a1.sy"), true);
+        store.dispose();
+    }
+});
+
+test("missing, unreadable and failed tab targets leave the previous automatic path intact", async () => {
+    const api = tabFollowAPI();
+    const store = new CardTreeStore(api);
+    await store.start();
+    const options = {treeOnly: true, followTab: true};
+    await store.locateDocument("leaf", "box", options);
+    const expanded = [...store.expanded];
+    const cases = [
+        null,
+        {box: "other", path: "/c/missing.sy"},
+        {box: "other", path: "/missing/child.sy"},
+        {box: "closed", path: "/a.sy"},
+    ];
+    for (const info of cases) {
+        api.blockInfo = async () => info;
+        assert.equal(await store.locateDocument("missing", "other", options), null);
+        assert.deepEqual([...store.expanded], expanded);
+    }
+    api.blockInfo = async () => ({box: "other", path: "/c/c1.sy"});
+    api.children = async () => { throw new Error("Load failed"); };
+    await assert.rejects(store.locateDocument("c1", "other", options), /Load failed/);
+    assert.deepEqual([...store.expanded], expanded);
+    store.dispose();
+});
+
+test("a slower tab request cannot restore over the latest completed tab path", async () => {
+    const api = tabFollowAPI();
+    const store = new CardTreeStore(api);
+    await store.start();
+    const options = {treeOnly: true, followTab: true};
+    await store.locateDocument("leaf", "box", options);
+    const expanded = [...store.expanded];
+    const children = api.children;
+    const pendingBranch = Promise.withResolvers();
+    api.children = (notebookId, path) => notebookId === "other" && path === "/c.sy"
+        ? pendingBranch.promise : children(notebookId, path);
+    let current = true;
+    const stale = store.locateDocument("c1", "other", {...options, isCurrent: () => current});
+    await new Promise(setImmediate);
+    assert.deepEqual([...store.expanded], expanded);
+    current = false;
+    await store.locateDocument("second", "box", options);
+    pendingBranch.resolve(await children("other", "/c.sy"));
+    assert.equal(await stale, null);
+    assert.deepEqual([...store.expanded].sort(), ["box:/", "box:/a.sy", "box:/a/a2.sy"]);
+    assert.deepEqual(store.settings().expanded, ["box:/"]);
+    store.dispose();
+});
+
+test("collapsing the tree and clearing a subtree discard their automatic expansion records", async () => {
+    const store = new CardTreeStore(tabFollowAPI());
+    await store.start();
+    const options = {treeOnly: true, followTab: true};
+    await store.locateDocument("leaf", "box", options);
+    store.clearExpandedSubtree("box", "/a.sy");
+    assert.equal(store.followTabExpanded.size, 0);
+    await store.toggle("box", "/a.sy");
+    await store.locateDocument("second", "box", options);
+    assert.equal(store.expanded.has("box:/a.sy"), true);
+    store.collapseTree();
+    assert.equal(store.followTabExpanded.size, 0);
+    assert.deepEqual(store.settings().expanded, []);
+    await store.locateDocument("c1", "other", options);
+    assert.deepEqual([...store.expanded].sort(), ["other:/", "other:/c.sy"]);
+    store.dispose();
 });
 
 test("refresh keeps the selected document by ID after it is renamed", async () => {
@@ -319,4 +700,29 @@ test("moving a bookmark persists both memberships and preserves card colors", ()
     assert.equal(store.bookmarkColor("from", "b"), "");
     store.setBookmarkColor("to", "a", "");
     assert.equal(store.bookmarkColor("to", "a"), "");
+});
+
+test("minimum card entry depth defaults to one, validates persisted values and saves changes", () => {
+    const saved = [];
+    const store = new CardTreeStore({}, {}, settings => saved.push(settings));
+    assert.equal(store.minCardEntryDepth, 1);
+    store.setMinCardEntryDepth("3");
+    assert.equal(store.minCardEntryDepth, 3);
+    assert.equal(saved.at(-1).minCardEntryDepth, 3);
+    for (const invalid of ["", " ", null, undefined, true, {}, [], "0", "11", "2.5", "invalid"]) {
+        store.setMinCardEntryDepth(invalid);
+        assert.equal(store.minCardEntryDepth, 3);
+        assert.equal(new CardTreeStore({}, {minCardEntryDepth: invalid}).minCardEntryDepth, 1);
+    }
+    assert.equal(store.minCardEntryDepth, 3);
+    assert.equal(saved.length, 1);
+    assert.equal(new CardTreeStore({}, {minCardEntryDepth: 10}).minCardEntryDepth, 10);
+    assert.equal(new CardTreeStore({}, store.settings()).minCardEntryDepth, 3);
+    store.setMinCardEntryDepth(3);
+    assert.equal(saved.length, 1);
+    for (const depth of [1, 10]) {
+        store.setMinCardEntryDepth(String(depth));
+        assert.equal(store.minCardEntryDepth, depth);
+        assert.equal(saved.at(-1).minCardEntryDepth, depth);
+    }
 });

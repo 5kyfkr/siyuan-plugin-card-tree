@@ -9,16 +9,27 @@ export const MIN_FONT_SIZE = 11;
 export const MAX_FONT_SIZE = 18;
 export const MIN_TREE_ROW_SPACING = -8;
 export const MAX_TREE_ROW_SPACING = 16;
+export const MIN_CARD_ENTRY_DEPTH = 1;
+export const MAX_CARD_ENTRY_DEPTH = 10;
 export const CARD_TITLE_LINES = ["auto", "1", "2", "3"];
 export const BOOKMARK_COLORS = {red: "红色", orange: "橙色", green: "绿色", blue: "蓝色", purple: "紫色"};
 export const RECENT_DOC_LABELS = {viewedAt: "最近浏览", updated: "最近修改"};
 export const DEFAULT_RECENT_DOC_COUNT = 10;
 export const MAX_RECENT_DOC_COUNT = 256;
+export const CUSTOM_TREE_SORT_MODE = 6;
 const DEFAULT_CARD_BORDER_COLOR = "#c4cad1";
 const DEFAULT_DESKTOP_FONT_SIZE = 13;
 const DEFAULT_MOBILE_FONT_SIZE = 12;
 const WIDE_CARD_LAYOUTS = ["grid", "list"];
 const NARROW_CARD_LAYOUTS = ["list", "masonry"];
+const CARD_PREFERENCE_CHOICES = {
+    sort: ["tree", "updated", "title"],
+    cardDensity: ["standard", "compact"],
+    wideCardLayout: WIDE_CARD_LAYOUTS,
+    narrowCardLayout: NARROW_CARD_LAYOUTS,
+    wideCardGrouping: Object.keys(CARD_GROUP_LABELS),
+    narrowCardGrouping: Object.keys(CARD_GROUP_LABELS),
+};
 const MAX_COLLAPSED_CARD_GROUPS = 300;
 export const TREE_SECTION_ORDER = ["pinned", "recent", "bookmarks", "notebooks"];
 export const TREE_SECTION_LABELS = {
@@ -73,6 +84,11 @@ function normalizeTreeRowSpacing(value, fallback = 0) {
     return Number.isInteger(px) && px >= MIN_TREE_ROW_SPACING && px <= MAX_TREE_ROW_SPACING ? px : fallback;
 }
 
+function normalizeCardEntryDepth(value, fallback = MIN_CARD_ENTRY_DEPTH) {
+    const depth = typeof value === "string" && value.trim() ? Number(value) : value;
+    return Number.isInteger(depth) && depth >= MIN_CARD_ENTRY_DEPTH && depth <= MAX_CARD_ENTRY_DEPTH ? depth : fallback;
+}
+
 function normalizeRecentDocCount(value, fallback = DEFAULT_RECENT_DOC_COUNT) {
     const count = typeof value === "string" ? Number(value) : value;
     return Number.isInteger(count) && count >= 1 && count <= MAX_RECENT_DOC_COUNT ? count : fallback;
@@ -108,6 +124,9 @@ export class CardTreeStore {
         this.activeBookmarkGroupId = this.bookmarkGroup(settings.activeBookmarkGroupId)?.id ?? null;
         this.treeVisibility = {...settings.treeVisibility};
         this.autoExpandTree = settings.autoExpandTree === true;
+        this.followActiveTab = settings.followActiveTab === true;
+        this.restoreTreeAfterTabSwitch = settings.restoreTreeAfterTabSwitch !== false;
+        this.minCardEntryDepth = normalizeCardEntryDepth(settings.minCardEntryDepth);
         this.foldedNotebookIds = Array.isArray(settings.foldedNotebookIds) ? settings.foldedNotebookIds : [];
         this.treeRowSpacing = normalizeTreeRowSpacing(settings.treeRowSpacing);
         this.documentColors = {...settings.documentColors};
@@ -121,9 +140,11 @@ export class CardTreeStore {
         this.pendingSelection = null;
         this.cards = [];
         this.branches = new Map();
+        this.branchSortModes = new Map();
         this.documents = new Map();
         this.branchRequests = new Map();
         this.expanded = new Set(Array.isArray(settings.expanded) ? settings.expanded : []);
+        this.followTabExpanded = new Set();
         this.treeSections = {
             pinned: settings.treeSections?.pinned === true,
             recent: settings.treeSections?.recent !== false,
@@ -137,7 +158,7 @@ export class CardTreeStore {
         this.previewQueue = [];
         this.activePreviews = 0;
         this.previewEpoch = 0;
-        this.sort = ["tree", "updated", "title"].includes(settings.sort) ? settings.sort : "tree";
+        this.sort = CARD_PREFERENCE_CHOICES.sort.includes(settings.sort) ? settings.sort : "tree";
         this.cardTitleLines = CARD_TITLE_LINES.includes(settings.cardTitleLines) ? settings.cardTitleLines : "auto";
         this.cardDensity = settings.cardDensity === "compact" ? "compact" : "standard";
         this.cardHeight = normalizeCardHeight(settings.cardHeight);
@@ -162,6 +183,9 @@ export class CardTreeStore {
             this[width + "CardGrouping"] = Object.hasOwn(CARD_GROUP_LABELS, grouping)
                 ? grouping : wasTimeline ? "day" : "none";
         }
+        this.bookmarkCardPreferences = Object.fromEntries(Object.entries(CARD_PREFERENCE_CHOICES).map(([key, choices]) => [
+            key, choices.includes(settings.bookmarkCardPreferences?.[key]) ? settings.bookmarkCardPreferences[key] : this[key],
+        ]));
         this.collapsedCardGroups = new Set(Array.isArray(settings.collapsedCardGroups)
             ? settings.collapsedCardGroups.filter(key => typeof key === "string").slice(-MAX_COLLAPSED_CARD_GROUPS) : []);
         this.hoverPreviewEnabled = settings.hoverPreviewEnabled !== false;
@@ -188,7 +212,7 @@ export class CardTreeStore {
         return {
             selection: this.selection || (!this.started ? this.restored : null) || null,
             closedNotebooksExpanded: this.closedNotebooksExpanded,
-            expanded: [...this.expanded].slice(-300),
+            expanded: [...this.expanded].filter(key => !this.followTabExpanded.has(key)).slice(-300),
             treeSections: {...this.treeSections},
             treeSectionOrder: [...this.treeSectionOrder],
             treeSectionVisibility: {...this.treeSectionVisibility},
@@ -197,6 +221,9 @@ export class CardTreeStore {
             activeBookmarkGroupId: this.activeBookmarkGroupId,
             treeVisibility: {...this.treeVisibility},
             autoExpandTree: this.autoExpandTree,
+            followActiveTab: this.followActiveTab,
+            restoreTreeAfterTabSwitch: this.restoreTreeAfterTabSwitch,
+            minCardEntryDepth: this.minCardEntryDepth,
             foldedNotebookIds: this.foldedNotebookIds,
             treeRowSpacing: this.treeRowSpacing,
             documentColors: this.documentColors,
@@ -216,6 +243,7 @@ export class CardTreeStore {
             narrowCardLayout: this.narrowCardLayout,
             wideCardGrouping: this.wideCardGrouping,
             narrowCardGrouping: this.narrowCardGrouping,
+            bookmarkCardPreferences: {...this.bookmarkCardPreferences},
             collapsedCardGroups: [...this.collapsedCardGroups],
             hoverPreviewEnabled: this.hoverPreviewEnabled,
         };
@@ -347,6 +375,81 @@ export class CardTreeStore {
         }
     }
 
+    reorderBookmarkDocument(groupId, sourceID, targetID, after = false) {
+        const group = this.bookmarkGroup(groupId);
+        if (!group || !sourceID || !targetID || sourceID === targetID) return false;
+        const from = group.docs.indexOf(sourceID);
+        const target = group.docs.indexOf(targetID);
+        if (from < 0 || target < 0) return false;
+        const docs = [...group.docs];
+        const [moved] = docs.splice(from, 1);
+        let insert = docs.indexOf(targetID);
+        if (insert < 0) return false;
+        if (after) insert++;
+        docs.splice(insert, 0, moved);
+        if (docs.every((id, index) => id === group.docs[index])) return false;
+        this.updateBookmarkGroup(groupId, {docs});
+        return true;
+    }
+
+    treeSortConfiguration(selection = this.selection) {
+        if (!selection?.notebookId) return null;
+        if (!selection.id) {
+            const notebook = this.notebooks.find(item => item.id === selection.notebookId);
+            return {kind: "notebook", id: selection.notebookId, mode: notebook?.sortMode};
+        }
+        const document = this.documents.get(documentKey(selection.notebookId, selection.path));
+        return {kind: "document", id: selection.id, mode: document?.childrenSortMode ?? null};
+    }
+
+    async setTreeSortMode(sortMode, selection = this.selection) {
+        const target = this.treeSortConfiguration(selection);
+        if (!target) return false;
+        const notebookId = selection.notebookId;
+        const path = selection.path;
+        if (target.kind === "notebook") {
+            if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15].includes(sortMode) ||
+                typeof this.api.setNotebookSortMode !== "function") return false;
+            await this.api.setNotebookSortMode(notebookId, sortMode, this.controller.signal);
+            const notebook = this.notebooks.find(item => item.id === notebookId);
+            if (notebook) notebook.sortMode = sortMode;
+        } else {
+            if (!(sortMode === null || [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(sortMode)) ||
+                typeof this.api.setDocumentSortMode !== "function") return false;
+            await this.api.setDocumentSortMode(target.id, sortMode, this.controller.signal);
+            const document = this.documents.get(documentKey(notebookId, path));
+            if (document) document.childrenSortMode = sortMode;
+            this.branchSortModes.delete(documentKey(notebookId, path));
+        }
+        await this.refreshTreeOrder(notebookId, path, true);
+        return true;
+    }
+
+    async setGlobalTreeSortMode(sortMode) {
+        if (![0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14].includes(sortMode) ||
+            typeof this.api.setGlobalTreeSortMode !== "function") return false;
+        await this.api.setGlobalTreeSortMode(sortMode, this.controller.signal);
+        const fileTree = globalThis.window?.siyuan?.config?.fileTree;
+        if (fileTree) fileTree.sort = sortMode;
+        await this.refreshTreeOrder(null, "/", true);
+        return true;
+    }
+
+    async reorderTreeDocument(sourceID, targetID, after, branchKey) {
+        const docs = this.branches.get(branchKey);
+        if (this.branchSortModes.get(branchKey) !== CUSTOM_TREE_SORT_MODE || !docs ||
+            typeof this.api.reorderDocuments !== "function") return false;
+        const source = docs.find(doc => doc.id === sourceID);
+        const target = docs.find(doc => doc.id === targetID);
+        if (!source || !target || source.notebookId !== target.notebookId ||
+            documentKey(source.notebookId, parentPath(source.path)) !== branchKey) return false;
+        const path = parentPath(source.path);
+        const result = await this.api.reorderDocuments(sourceID, targetID, after, this.controller.signal);
+        if (result?.changed === false) return false;
+        await this.refreshTreeOrder(source.notebookId, path, false);
+        return true;
+    }
+
     notebookSelection(notebook) {
         return {notebookId: notebook.id, path: "/", title: notebook.name, id: ""};
     }
@@ -362,12 +465,19 @@ export class CardTreeStore {
         if (this.branchRequests.has(key)) return this.branchRequests.get(key);
         const signal = this.controller.signal;
         const reuse = mode === "reorder" ? this.branches.get(key) : undefined;
-        const request = this.api.children(notebookId, path, signal, reuse).then(docs => {
+        const request = (async () => {
+            const result = typeof this.api.childrenWithMetadata === "function"
+                ? await this.api.childrenWithMetadata(notebookId, path, signal, reuse)
+                : await this.api.children(notebookId, path, signal, reuse);
+            const docs = Array.isArray(result) ? result : result?.docs || [];
+            const effectiveSortMode = Array.isArray(result) ? result[0]?.effectiveSortMode : result?.effectiveSortMode;
             if (this.disposed || signal.aborted) return [];
             this.branches.set(key, docs);
+            if (Number.isInteger(effectiveSortMode)) this.branchSortModes.set(key, effectiveSortMode);
+            else this.branchSortModes.delete(key);
             docs.forEach(doc => this.documents.set(documentKey(notebookId, doc.path), doc));
             return docs;
-        });
+        })();
         this.branchRequests.set(key, request);
         try { return await request; }
         finally { if (this.branchRequests.get(key) === request) this.branchRequests.delete(key); }
@@ -403,6 +513,7 @@ export class CardTreeStore {
         // Breadcrumbs still need ancestor titles after a jump from a bookmark or the native tree.
         const missing = [];
         if (!refresh && !error && selection.id) {
+            if (this.autoExpandTree) this.preserveTreePath(selection.notebookId, selection.path);
             for (const path of ancestorPaths(selection.path)) {
                 const ancestorKey = documentKey(selection.notebookId, path);
                 if (this.autoExpandTree) this.expanded.add(ancestorKey);
@@ -750,6 +861,7 @@ export class CardTreeStore {
 
     collapseTree() {
         this.expanded.clear();
+        this.followTabExpanded.clear();
         this.foldedNotebookIds = [];
         this.expandedBookmarkGroups.clear();
         this.closedNotebooksExpanded = false;
@@ -760,6 +872,7 @@ export class CardTreeStore {
 
     async toggle(notebookId, path) {
         const key = documentKey(notebookId, path);
+        this.preserveTreePath(notebookId, path);
         if (this.expanded.has(key)) this.expanded.delete(key);
         else {
             this.expanded.add(key);
@@ -798,14 +911,17 @@ export class CardTreeStore {
                 if (this.branchRequests.has(key)) await this.branchRequests.get(key);
                 if (signal.aborted) return;
                 const previous = this.branches.get(key);
-                if (!previous || previous.length < 2) continue;
+                if (!previous) continue;
                 if (!this.expanded.has(key) && !selected(this.selection) && !selected(this.pendingSelection)) {
                     this.branches.delete(key);
+                    this.branchSortModes.delete(key);
                     continue;
                 }
+                const previousSortMode = this.branchSortModes.get(key);
                 const docs = await this.loadBranch(notebookId, path, "reorder");
                 if (signal.aborted) return;
-                if (docs.length === previous.length && docs.every((doc, i) => doc.id === previous[i].id)) continue;
+                const sameOrder = docs.length === previous.length && docs.every((doc, i) => doc.id === previous[i].id);
+                if (sameOrder && previousSortMode === this.branchSortModes.get(key)) continue;
                 const cards = selected(this.selection);
                 if (cards) this.cards = docs;
                 this.emit({treeOrder: key, cards});
@@ -898,6 +1014,7 @@ export class CardTreeStore {
         }
         const branchKey = documentKey(doc.notebookId, doc.path);
         this.branches.delete(branchKey);
+        this.branchSortModes.delete(branchKey);
         const children = await this.loadBranch(doc.notebookId, doc.path, "reload");
         const created = children.find(item => item.id === id);
         if (created && folder && !folderError) created.folder = true;
@@ -933,17 +1050,27 @@ export class CardTreeStore {
         this.emit({cards: true});
     }
 
-    setSort(sort) {
-        this.sort = sort;
-        this.save();
-        this.emit({cards: true});
+    cardPreferences(bookmarks = false) {
+        return bookmarks ? this.bookmarkCardPreferences : this;
     }
 
-    setCardDensity(density) {
-        if (!["standard", "compact"].includes(density) || density === this.cardDensity) return;
-        this.cardDensity = density;
+    setCardPreference(key, value, bookmarks = false) {
+        if (!Object.hasOwn(CARD_PREFERENCE_CHOICES, key) || !CARD_PREFERENCE_CHOICES[key].includes(value)) return;
+        const preferences = this.cardPreferences(bookmarks);
+        if (preferences[key] === value) return;
+        if (bookmarks) this.bookmarkCardPreferences = {...preferences, [key]: value};
+        else this[key] = value;
         this.save();
-        this.emit({settings: true});
+        const change = key === "sort" ? {cards: true} : key === "cardDensity" ? {settings: true} : {cardLayout: true};
+        this.emit({...change, cardScope: bookmarks ? "bookmarks" : "documents"});
+    }
+
+    setSort(sort, bookmarks = false) {
+        this.setCardPreference("sort", sort, bookmarks);
+    }
+
+    setCardDensity(density, bookmarks = false) {
+        this.setCardPreference("cardDensity", density, bookmarks);
     }
 
     setCardHeight(value, compact = false) {
@@ -987,22 +1114,12 @@ export class CardTreeStore {
         this.emit({settings: true});
     }
 
-    setCardLayout(layout, narrow = false) {
-        const choices = narrow ? NARROW_CARD_LAYOUTS : WIDE_CARD_LAYOUTS;
-        if (!choices.includes(layout)) return;
-        const key = narrow ? "narrowCardLayout" : "wideCardLayout";
-        if (this[key] === layout) return;
-        this[key] = layout;
-        this.save();
-        this.emit({cardLayout: true});
+    setCardLayout(layout, narrow = false, bookmarks = false) {
+        this.setCardPreference(narrow ? "narrowCardLayout" : "wideCardLayout", layout, bookmarks);
     }
 
-    setCardGrouping(mode, narrow = false) {
-        const key = narrow ? "narrowCardGrouping" : "wideCardGrouping";
-        if (!Object.hasOwn(CARD_GROUP_LABELS, mode) || this[key] === mode) return;
-        this[key] = mode;
-        this.save();
-        this.emit({cardLayout: true});
+    setCardGrouping(mode, narrow = false, bookmarks = false) {
+        this.setCardPreference(narrow ? "narrowCardGrouping" : "wideCardGrouping", mode, bookmarks);
     }
 
     setCardGroupCollapsed(key, collapsed) {
@@ -1021,15 +1138,42 @@ export class CardTreeStore {
         this.save();
     }
 
+    setFollowActiveTab(enabled) {
+        this.followActiveTab = Boolean(enabled);
+        if (!this.followActiveTab) this.followTabExpanded.clear();
+        this.save();
+    }
+
+    setRestoreTreeAfterTabSwitch(enabled) {
+        this.restoreTreeAfterTabSwitch = Boolean(enabled);
+        if (!this.restoreTreeAfterTabSwitch) this.followTabExpanded.clear();
+        this.save();
+    }
+
+    setMinCardEntryDepth(value) {
+        const depth = normalizeCardEntryDepth(value, this.minCardEntryDepth);
+        if (depth === this.minCardEntryDepth) return;
+        this.minCardEntryDepth = depth;
+        this.save();
+    }
+
     setHoverPreviewEnabled(enabled) {
         this.hoverPreviewEnabled = Boolean(enabled);
         this.save();
     }
 
-    async locateDocument(id, notebookId, {treeOnly = false} = {}) {
-        if (!id || typeof this.api.blockInfo !== "function") return null;
+    preserveTreePath(notebookId, path) {
+        // A manual action keeps the whole path visible on subsequent tab switches.
+        for (const branch of [...ancestorPaths(path), path]) {
+            this.followTabExpanded.delete(documentKey(notebookId, branch));
+        }
+    }
+
+    async locateDocument(id, notebookId, {treeOnly = false, followTab = false, isCurrent = () => true} = {}) {
+        if (!id || typeof this.api.blockInfo !== "function" || !isCurrent()) return null;
         const {signal} = this.controller;
         const info = await this.api.blockInfo(id, signal);
+        if (signal.aborted || !isCurrent()) return null;
         const targetNotebookId = info?.box || notebookId;
         const path = info?.path;
         const notebook = this.notebooks.find(item => item.id === targetNotebookId);
@@ -1038,13 +1182,25 @@ export class CardTreeStore {
         const ancestors = ancestorPaths(path);
         let siblings;
         for (const branch of ancestors) {
+            if (!isCurrent()) return null;
             if (siblings && !siblings.some(doc => doc.path === branch)) return null;
             siblings = await this.loadBranch(targetNotebookId, branch, "reload");
-            if (signal.aborted) return null;
+            if (signal.aborted || !isCurrent()) return null;
         }
         const target = siblings.find(doc => doc.id === id);
         if (!target) return null;
-        for (const branch of ancestors) this.expanded.add(documentKey(targetNotebookId, branch));
+        if (!isCurrent()) return null;
+        const restore = followTab && this.restoreTreeAfterTabSwitch;
+        if (restore) {
+            // Restore only after the next target is ready, so stale or failed requests keep the current tree.
+            for (const key of this.followTabExpanded) this.expanded.delete(key);
+            this.followTabExpanded.clear();
+        } else this.preserveTreePath(targetNotebookId, path);
+        for (const branch of ancestors) {
+            const key = documentKey(targetNotebookId, branch);
+            if (restore && !this.expanded.has(key)) this.followTabExpanded.add(key);
+            this.expanded.add(key);
+        }
         if (treeOnly) {
             this.treeSections.notebooks = true;
             this.save();
@@ -1081,6 +1237,7 @@ export class CardTreeStore {
             if (!key.startsWith(prefix)) continue;
             if (this.isPathWithin(key.slice(prefix.length), path)) {
                 this.expanded.delete(key);
+                this.followTabExpanded.delete(key);
                 changed = true;
             }
         }
@@ -1149,6 +1306,7 @@ export class CardTreeStore {
         const signal = this.controller.signal;
         this.previewEpoch++;
         this.branches.clear();
+        this.branchSortModes.clear();
         this.branchRequests.clear();
         this.documents.clear();
         this.previews.clear();

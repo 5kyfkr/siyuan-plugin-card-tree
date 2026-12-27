@@ -183,6 +183,11 @@
 .ct-bookmark-search-result small { color: var(--ct-muted); font-size: inherit; }
 .ct-bookmark-search-result:is(:hover, :focus-visible) { background: var(--ct-selected); }
 .ct-create-dialog-actions { display: flex; justify-content: flex-end; gap: 6px; margin-top: 14px; }
+.ct-encrypted-notebook-dialog { display: flex; flex-direction: column; gap: 12px; padding: 4px clamp(16px, 5vw, 24px) 18px; }
+.ct-encrypted-notebook-field { display: flex; flex-direction: column; gap: 6px; color: var(--b3-theme-on-background); font-size: 13px; }
+.ct-encrypted-notebook-field .b3-text-field { width: 100%; box-sizing: border-box; }
+.ct-encrypted-notebook-hint { margin: 0; color: var(--b3-theme-on-surface); font-size: 12px; line-height: 1.5; }
+.ct-encrypted-notebook-actions { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 .ct-main { --ct-card-inset: 10px; display: flex; flex-direction: column; flex: 1; min-width: 0; min-height: 0; padding: 0 var(--ct-card-inset); background: var(--ct-card-canvas); }
 /* Float the scrollbar in the existing right inset without changing the card layout. */
 .ct-main > .ct-scroll-area { overflow: visible; }
@@ -195,7 +200,7 @@
 .ct-card-scroll { --ct-card-scroll-top: 9px; height: 100%; min-height: 0; overflow-y: auto; overflow-x: hidden; padding: var(--ct-card-scroll-top) 0 16px; }
 .ct-grid, .ct-card-layout { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(100%, 235px), 1fr)); align-items: start; gap: 10px; }
 .ct-workspace:not([data-compact-cards]) :is(.ct-grid, .ct-card-layout) { align-items: stretch; }
-.ct-card { position: relative; display: flex; flex-direction: column; height: auto; max-height: var(--ct-card-height); border: 1px solid var(--ct-card-stroke, transparent); border-radius: 9px; box-shadow: 0 1px 2px #121e2907; background: var(--ct-surface); overflow: hidden; min-width: 0; transition: border-color .16s ease-out; }
+.ct-card { position: relative; display: flex; flex-direction: column; height: auto; max-height: var(--ct-card-height); border: 1px solid var(--ct-card-stroke, transparent); border-radius: 9px; box-shadow: 0 1px 2px #121e2907; background: var(--ct-surface); overflow: hidden; min-width: 0; cursor: pointer; transition: border-color .16s ease-out; }
 :is(.ct-card, .ct-tree-row)[data-card-color] { background: color-mix(in srgb, var(--ct-surface) 86%, var(--ct-card-tint)); }
 :is(.ct-workspace, .ct-native-colors) [data-card-color="red"] { --ct-card-tint: #d65b6a; }
 :is(.ct-workspace, .ct-native-colors) [data-card-color="orange"] { --ct-card-tint: #db993d; }
@@ -204,6 +209,22 @@
 :is(.ct-workspace, .ct-native-colors) [data-card-color="purple"] { --ct-card-tint: #9669ce; }
 .ct-workspace:not([data-compact-cards], [data-short-cards]) .ct-card:not(.ct-card--folder) { min-height: 136px; }
 .ct-workspace .ct-card--folder { align-self: start; }
+.ct-workspace .ct-card--bookmark-group {
+    border-color: color-mix(in srgb, var(--ct-accent) 28%, var(--ct-border));
+    background: color-mix(in srgb, var(--ct-accent) 5%, var(--ct-surface));
+}
+.ct-card-bookmark-group-kind {
+    display: inline-flex;
+    align-items: center;
+    min-height: 20px;
+    padding: 1px 8px;
+    border: 1px solid color-mix(in srgb, var(--ct-accent) 18%, var(--ct-border));
+    border-radius: 999px;
+    color: var(--ct-accent);
+    background: var(--ct-selected);
+    font-size: var(--ct-font-meta);
+    font-weight: 600;
+}
 .ct-workspace .ct-card:focus-within { border-color: var(--ct-accent); }
 .ct-notebook-tree .ct-tree-row[aria-selected="true"], .ct-tree-row:has(.ct-bookmark-label[aria-current="page"]) { color: var(--ct-accent); font-weight: 650; background: var(--ct-selected); }
 .ct-notebook-tree .ct-tree-row[aria-selected="true"][data-card-color] { background: color-mix(in srgb, var(--ct-surface) 86%, var(--ct-card-tint)); }
@@ -212,7 +233,23 @@
 .ct-card--target { border-color: var(--ct-accent); box-shadow: inset 0 0 0 1px var(--ct-accent); }
 .ct-tree-row--target { box-shadow: inset 0 0 0 2px var(--ct-accent); }
 .ct-tree-row[data-reorder-dragging] { opacity: .45; cursor: grabbing; }
-.ct-tree-row[data-pinned-root], .ct-tree-row[data-bookmark-group-row] { cursor: grab; }
+.ct-tree-row[data-pinned-root], .ct-tree-row[data-bookmark-group-row], .ct-tree-row[data-document-reorder-id] { cursor: grab; }
+.ct-card:is([data-bookmark-reorder-id], [data-document-reorder-id]) { cursor: pointer; }
+.ct-card[data-reorder-dragging] { opacity: .45; cursor: grabbing; }
+.ct-card[data-reorder-drop] { border-color: var(--ct-card-stroke, transparent); }
+.ct-card[data-reorder-drop][data-reorder-position="before"]::before,
+.ct-card[data-reorder-drop][data-reorder-position="after"]::after {
+    content: "";
+    position: absolute;
+    inset-inline: 8px;
+    height: 2px;
+    border-radius: 2px;
+    background: var(--ct-accent);
+    pointer-events: none;
+    z-index: 4;
+}
+.ct-card[data-reorder-drop][data-reorder-position="before"]::before { top: 0; }
+.ct-card[data-reorder-drop][data-reorder-position="after"]::after { bottom: 0; }
 .ct-tree-row[data-reorder-drop] { position: relative; }
 .ct-tree-row[data-reorder-drop][data-reorder-position="before"]::before,
 .ct-tree-row[data-reorder-drop][data-reorder-position="after"]::after {
@@ -228,9 +265,9 @@
 .ct-tree-row[data-reorder-drop][data-reorder-position="before"]::before { top: -1px; }
 .ct-tree-row[data-reorder-drop][data-reorder-position="after"]::after { bottom: -1px; }
 @media (hover: hover) and (pointer: fine) {
-    .ct-card:not(.ct-card--target):hover { z-index: 2; border-color: var(--ct-accent); }
+    .ct-card:not(.ct-card--target, [data-reorder-drop]):hover { z-index: 2; border-color: var(--ct-accent); }
 }
-.ct-card-main { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; padding: 14px 14px 6px; background: transparent; border: 0; text-align: left; color: inherit; width: 100%; min-width: 0; }
+.ct-card-main { display: flex; flex: 1 1 auto; flex-direction: column; min-height: 0; overflow: hidden; padding: 14px 14px 6px; background: transparent; border: 0; text-align: left; color: inherit; width: 100%; min-width: 0; cursor: pointer; }
 .ct-card-title { display: flex; gap: 6px; min-width: 0; flex: 0 0 auto; font-size: var(--ct-font-card-title); font-weight: 650; line-height: var(--ct-card-title-line); margin: 0 0 5px; }
 .ct-card-title > :is(svg, .ct-tree-icon) { width: 1em; height: 1em; flex: 0 0 1em; margin-block-start: calc((var(--ct-card-title-line) - 1em) / 2); color: var(--ct-muted); font-size: inherit; line-height: 1; }
 .ct-card-pin { position: absolute; inset-block-start: 8px; inset-inline-end: 8px; display: grid; place-items: center; width: 20px; height: 20px; border-radius: 4px; background: var(--ct-surface); color: var(--ct-accent); pointer-events: none; }
@@ -241,7 +278,7 @@
 .ct-card-excerpt--empty { font-size: var(--ct-font-small); opacity: .8; }
 .ct-card-cover { height: 140px; margin: -14px -14px 12px; overflow: hidden; background: var(--ct-sidebar); }
 .ct-card-cover img { width: 100%; height: 100%; object-fit: cover; }
-.ct-card-footer { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 2px 8px 3px 13px; min-height: var(--ct-card-footer-height); }
+.ct-card-footer { display: flex; flex: 0 0 auto; align-items: center; gap: 4px; padding: 2px 8px 3px 13px; min-height: var(--ct-card-footer-height); cursor: pointer; }
 .ct-card-footer > button { align-self: stretch; }
 .ct-card-date { min-width: 0; margin-inline-end: auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-variant-numeric: tabular-nums; color: var(--ct-muted); line-height: 1.45; }
 .ct-card-children { display: inline-flex; flex: 0 0 auto; align-items: center; justify-content: center; gap: 4px; border: 0; border-radius: 5px; color: var(--ct-accent); background: transparent; padding: 0 5px; font-size: 12px; font-weight: 600; white-space: nowrap; min-width: 40px; min-height: 26px; }

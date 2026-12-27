@@ -50,6 +50,14 @@ export class KernelAPI {
         return this.post("/api/notebook/createNotebook", {name}, signal);
     }
 
+    async encryptedNotebookStatus(signal) {
+        return this.post("/api/notebook/getEncryptedNotebookStatus", {}, signal);
+    }
+
+    async createEncryptedNotebook(name, password, signal) {
+        return this.post("/api/notebook/createEncryptedNotebook", {name, password}, signal);
+    }
+
     async rebuildDataIndex(signal) {
         return this.post("/api/system/rebuildDataIndex", {}, signal, {timeoutMs: 0});
     }
@@ -78,16 +86,21 @@ export class KernelAPI {
     }
 
     async children(notebook, path, signal, reuse) {
+        return (await this.childrenWithMetadata(notebook, path, signal, reuse)).docs;
+    }
+
+    async childrenWithMetadata(notebook, path, signal, reuse) {
         const data = await this.post("/api/filetree/listDocsByPath", {
             notebook, path, maxListCount: 0, ignoreMaxListHint: true,
         }, signal);
+        const effectiveSortMode = Number.isInteger(data?.effectiveSortMode) ? data.effectiveSortMode : null;
         const files = (data?.files || []).filter(Boolean);
-        if (!files.length) return [];
+        if (!files.length) return {docs: [], effectiveSortMode};
         // A pure reorder does not need another batch lookup of every folder attribute.
         if (reuse?.length === files.length) {
             const previous = new Map(reuse.map(doc => [doc.id, doc]));
             const ordered = files.map(file => previous.get(file.id));
-            if (ordered.every(Boolean)) return ordered;
+            if (ordered.every(Boolean)) return {docs: ordered, effectiveSortMode};
         }
         const ids = files.map(file => file.id);
         // Keep ordinary branches usable on hosts where folder attributes cannot be read.
@@ -95,13 +108,41 @@ export class KernelAPI {
             if (signal?.aborted) throw error;
             return {};
         });
-        return files.map(file => ({
-            ...file,
-            notebookId: notebook,
-            title: file.name || "未命名文档",
-            folder: attributes?.[file.id]?.[FOLDER_ATTRIBUTE] === "1",
-            subFileCount: Number(file.subFileCount) || 0,
-        }));
+        return {
+            docs: files.map(file => ({
+                ...file,
+                notebookId: notebook,
+                title: file.name || "未命名文档",
+                folder: attributes?.[file.id]?.[FOLDER_ATTRIBUTE] === "1",
+                subFileCount: Number(file.subFileCount) || 0,
+            })),
+            effectiveSortMode,
+        };
+    }
+
+    async setDocumentSortMode(id, sortMode, signal) {
+        return this.post("/api/filetree/setDocSortMode", {id, sortMode}, signal);
+    }
+
+    async setNotebookSortMode(notebook, sortMode, signal) {
+        return this.post("/api/notebook/setNotebookConf", {notebook, conf: {sortMode}}, signal);
+    }
+
+    async setGlobalTreeSortMode(sortMode, signal) {
+        return this.post("/api/setting/patch", {fileTree: {sort: sortMode}}, signal);
+    }
+
+    async reorderDocuments(sourceID, targetID, after, signal) {
+        const request = {
+            sourceIDs: [sourceID], targetID,
+            position: after ? "after" : "before", respectSort: true,
+        };
+        const preview = await this.post("/api/filetree/reorderDocs", {...request, preview: true}, signal);
+        if (preview?.conflict) throw new Error("当前文档排序规则已变化，请重新加载后再拖动");
+        if (!preview?.changed) return preview;
+        const result = await this.post("/api/filetree/reorderDocs", request, signal);
+        if (result?.conflict) throw new Error("当前文档排序规则已变化，请重新加载后再拖动");
+        return result;
     }
 
     async searchDocuments(query, signal) {

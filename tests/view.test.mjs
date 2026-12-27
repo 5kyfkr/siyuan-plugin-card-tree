@@ -209,7 +209,7 @@ test("the pinned layout switches between flat tiles and a persistent multi-level
     const leaf = doc("c", "/a/b/c.sy", "Leaf");
     const opened = [];
     const {root, store} = mount(t, {"/": [parent], [parent.path]: [child], [child.path]: [leaf]},
-        "tab", {treeSections: {pinned: true}}, {open: id => opened.push(id)});
+        "tab", {treeSections: {pinned: true}, minCardEntryDepth: 3}, {open: id => opened.push(id)});
     store.api.pinnedDocs = async () => [parent];
     await store.start();
     const list = root.querySelector(".ct-pinned-tree");
@@ -242,6 +242,85 @@ test("the pinned layout switches between flat tiles and a persistent multi-level
     notebookRow.querySelector(".ct-tree-arrow").click();
     assert.deepEqual(titles(), ["Parent"]);
 });
+
+test("documents below the card entry depth open their body while documents at the threshold keep tree navigation", async t => {
+    const parent = doc("parent", "/parent.sy", "Parent", 2);
+    const shallowLeaf = doc("shallow-leaf", "/single.sy", "Shallow leaf");
+    const nestedLeaf = doc("nested-leaf", "/parent/leaf.sy", "Nested leaf");
+    const nestedBranch = doc("nested-branch", "/parent/branch.sy", "Nested branch", 1);
+    const deepLeaf = doc("deep-leaf", "/parent/branch/deep.sy", "Deep leaf");
+    const opened = [];
+    const {store, view, root} = mount(t, {
+        "/": [parent, shallowLeaf],
+        [parent.path]: [nestedLeaf, nestedBranch],
+        [nestedBranch.path]: [deepLeaf],
+    }, "tab", {minCardEntryDepth: 2}, {open: (...args) => opened.push(args)});
+    await store.start();
+
+    root.querySelector('[data-tree-key="box:/parent.sy"] .ct-tree-text').click();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, [[parent.id, false]]);
+    assert.equal(store.selection.path, "/");
+
+    root.querySelector('[data-tree-key="box:/parent.sy"] .ct-tree-arrow').click();
+    await new Promise(setImmediate);
+    root.querySelector('[data-tree-key="box:/single.sy"] .ct-tree-text').click();
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, [[parent.id, false], [shallowLeaf.id, false]]);
+    assert.equal(store.selection.path, "/");
+
+    await view.selectTreeDoc(nestedBranch);
+    assert.equal(store.selection.path, nestedBranch.path);
+    await view.selectTreeDoc(nestedLeaf);
+    assert.equal(store.selection.path, parent.path);
+    assert.equal(root.querySelector(".ct-card--target")?.dataset.docId, nestedLeaf.id);
+    assert.deepEqual(opened, [[parent.id, false], [shallowLeaf.id, false]]);
+});
+
+for (const host of ["tab", "dock", "mobile"]) {
+    test(`${host} tree enforces the third-level threshold for parents, leaves and keyboard activation`, async t => {
+        const parent = doc("parent", "/parent.sy", "Parent", 2);
+        const branch = doc("branch", "/parent/branch.sy", "Branch", 2);
+        const shallowLeaf = doc("shallow", "/parent/shallow.sy", "Shallow leaf");
+        const deepBranch = doc("deep", "/parent/branch/deep.sy", "Deep branch", 1);
+        const deepLeaf = doc("leaf", "/parent/branch/leaf.sy", "Leaf");
+        const descendant = doc("descendant", "/parent/branch/deep/descendant.sy", "Descendant");
+        const opened = [];
+        const {store, view, root} = mount(t, {
+            "/": [parent], [parent.path]: [branch, shallowLeaf],
+            [branch.path]: [deepBranch, deepLeaf], [deepBranch.path]: [descendant],
+        }, host, {minCardEntryDepth: 3}, {open: (...args) => opened.push(args)});
+        await store.start();
+        await store.toggle("box", parent.path);
+        await store.toggle("box", branch.path);
+        const expanded = [...store.expanded];
+        const initialSelection = store.selection;
+        const initialCards = store.cards;
+        for (const value of [parent, branch, shallowLeaf]) {
+            const row = root.querySelector(`[data-tree-key="box:${value.path}"]`);
+            row.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Enter", bubbles: true}));
+            await new Promise(setImmediate);
+        }
+        assert.deepEqual(opened, [parent, branch, shallowLeaf].map(value => [value.id, host === "dock"]));
+        assert.equal(store.selection, initialSelection);
+        assert.equal(store.cards, initialCards);
+        assert.deepEqual([...store.expanded], expanded);
+
+        await view.selectTreeDoc(deepBranch);
+        assert.equal(store.selection.path, deepBranch.path);
+        await view.selectTreeDoc(deepLeaf);
+        assert.equal(store.selection.path, branch.path);
+        assert.equal(root.querySelector(".ct-card--target")?.dataset.docId, deepLeaf.id);
+        await view.selectTreeDoc(descendant);
+        assert.equal(store.selection.path, deepBranch.path);
+        assert.equal(root.querySelector(".ct-card--target")?.dataset.docId, descendant.id);
+        assert.equal(opened.length, 3);
+
+        await view.selectTreeDoc({id: "box", notebookId: "box", path: "/"});
+        assert.equal(store.selection.path, "/");
+        assert.equal(opened.length, 3);
+    });
+}
 
 test("recent documents open the shared context menu with their current notebook and path", async t => {
     const target = doc("recent", "/moved/recent.sy", "Current title");
@@ -308,6 +387,29 @@ test("tree row click suppresses stale hover until the pointer moves", async t =>
     selectedRow.dispatchEvent(new window.MouseEvent("click", {bubbles: true, detail: 1}));
     root.querySelector(".ct-tree-pane").dispatchEvent(new window.Event("pointerleave"));
     assert.equal(root.querySelector(".ct-tree-pane").hasAttribute("data-hover-paused"), false);
+});
+
+test("active-tab tree following waits for a hidden narrow tree and preserves editor focus", async t => {
+    const parent = doc("parent", "/parent.sy", "Parent", 1);
+    const child = doc("child", "/parent/child.sy", "Child");
+    const {store, view, root} = mount(t, {"/": [parent], "/parent.sy": [child]}, "mobile");
+    await store.start();
+    await store.loadBranch("box", "/parent.sy");
+    store.expanded.add("box:/parent.sy");
+    view.renderTree();
+    view.setTreeVisible(false);
+
+    const editor = document.createElement("input");
+    document.body.append(editor);
+    editor.focus();
+    view.focusTreeDocument(child, {focus: false});
+    assert.equal(view.pendingTreeDocument.doc, child);
+    assert.equal(document.activeElement, editor);
+
+    view.setTreeVisible(true);
+    assert.equal(root.querySelector('[data-tree-key="box:/parent/child.sy"]').classList.contains("ct-tree-row--target"), true);
+    assert.equal(view.pendingTreeDocument, null);
+    assert.equal(document.activeElement, editor);
 });
 
 test("sidebar sections save their collapse states independently", async t => {
@@ -1740,7 +1842,7 @@ test("bookmark folders reuse card navigation and resolve moved documents by ID",
     let original = doc("original", "/original.sy", "原名");
     let confirmation;
     const deleted = [];
-    const {root, store, view} = mount(t, {"/": [original]}, "dock", {narrowCardLayout: "timeline"}, {
+    const {root, store, view} = mount(t, {"/": [original]}, "dock", {narrowCardLayout: "timeline", minCardEntryDepth: 3}, {
         open() {}, currentDocumentId: () => original.id,
         confirmBookmarkGroupRemoval: remove => { confirmation = remove; },
     });
@@ -2247,4 +2349,384 @@ test("empty-state actions clear a filter and respect read-only notebooks", async
     view.render();
     assert.equal(root.querySelector(".ct-empty-action"), null);
     assert.equal(view.createDocument.hidden, true);
+});
+
+test("bookmark pages keep their own toolbar preferences and restore documents on exit", async t => {
+    const entries = [doc("a", "/a.sy", "Zulu"), {...doc("b", "/b.sy", "Alpha"), mtime: 2}];
+    const {store, view, root} = mount(t, {"/": entries}, "tab", {
+        bookmarkGroups: [{id: "g", name: "Reading", docs: ["a", "b"]}, {id: "other", name: "Other", docs: []}],
+    });
+    store.loadBookmarkItems = async group => group.docs.map(id => ({...entries.find(item => item.id === id), bookmarkReference: group.id}));
+    store.preparePreviews = async () => {};
+    const ids = () => [...root.querySelectorAll(".ct-card")].map(node => node.dataset.docId);
+    await store.start();
+    store.setSort("updated");
+    await view.selectBookmarkGroup("g");
+    assert.equal(view.sortSelect.value, "tree");
+    assert.equal(view.sortSelect.querySelector('[value="tree"]').textContent, "自定义顺序");
+    assert.deepEqual(ids(), ["a", "b"]);
+    assert.equal(root.querySelector(".ct-card").draggable, true);
+
+    view.moreToggle.click();
+    choose(root, "sort", "title");
+    assert.deepEqual(ids(), ["b", "a"]);
+    assert.equal(root.querySelector(".ct-card").draggable, false);
+    choose(root, "layout", "list");
+    choose(root, "density", "compact");
+    choose(root, "grouping", "month");
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(root.dataset.grouping, "month");
+    assert.equal(root.style.getPropertyValue("--ct-card-height"), "180px");
+    assert.equal(root.querySelector(".ct-card").draggable, true);
+    assert.equal(view.sortSelect.parentElement.hidden, true);
+    choose(root, "grouping", "none");
+    assert.equal(view.sortSelect.parentElement.hidden, false);
+    assert.equal(view.sortSelect.value, "title");
+    assert.deepEqual(ids(), ["b", "a"]);
+    assert.equal(root.querySelector(".ct-card").draggable, false);
+    choose(root, "grouping", "month");
+    view.moreToggle.click();
+    view.densityToggle.click();
+    assert.equal(root.dataset.cardDensity, "standard");
+    view.densityToggle.click();
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(store.sort, "updated");
+    assert.equal(store.cardDensity, "standard");
+    assert.equal(store.wideCardLayout, "grid");
+    assert.equal(store.wideCardGrouping, "none");
+
+    await view.selectBookmarkGroup("other");
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(root.dataset.grouping, "month");
+    assert.equal(view.sortSelect.value, "title");
+    view.leaveBookmarkGroup();
+    assert.equal(root.dataset.layout, undefined);
+    assert.equal(root.dataset.cardDensity, "standard");
+    assert.equal(root.dataset.grouping, "none");
+    assert.equal(root.style.getPropertyValue("--ct-card-height"), "300px");
+    assert.equal(view.densitySelect.value, "standard");
+    assert.equal(view.densityToggle.getAttribute("aria-pressed"), "false");
+    assert.equal(view.sortSelect.value, "updated");
+    assert.equal(view.sortSelect.querySelector('[value="tree"]').textContent, "文档树顺序");
+    assert.deepEqual(ids(), ["b", "a"]);
+    await view.selectBookmarkGroup("g");
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(root.dataset.grouping, "month");
+    assert.equal(view.sortSelect.value, "title");
+    assert.equal(view.densitySelect.value, "compact");
+    assert.equal(view.densityToggle.getAttribute("aria-pressed"), "true");
+});
+
+test("bookmark group cards are visually distinct from saved bookmark cards", async t => {
+    const entry = doc("note", "/note.sy", "Saved note");
+    const {store, view, root} = mount(t, {"/": [entry]}, "mobile", {
+        bookmarkGroups: [
+            {id: "parent", name: "阅读", parentId: null, docs: [entry.id]},
+            {id: "child", name: "待读", parentId: "parent", docs: []},
+            {id: "note-group", name: "资料", parentId: "parent", docs: [entry.id]},
+        ],
+    });
+    store.loadBookmarkItems = async group => group.docs.map(id => ({
+        ...entry, id, bookmarkReference: group.id,
+    }));
+    store.preparePreviews = async () => {};
+    await store.start();
+    await view.selectBookmarkGroup("parent");
+
+    const groupCard = root.querySelector('[data-doc-id="child"]');
+    const noteCard = root.querySelector('[data-doc-id="note"]');
+    assert.ok(groupCard.classList.contains("ct-card--bookmark-group"));
+    assert.ok(noteCard.classList.contains("ct-card"));
+    assert.equal(noteCard.classList.contains("ct-card--bookmark-group"), false);
+    assert.equal(groupCard.querySelector(".ct-card-bookmark-group-kind")?.textContent, "书签组");
+    assert.equal(noteCard.querySelector(".ct-card-bookmark-group-kind"), null);
+});
+
+test("clicking a card footer opens the card while footer controls keep their own actions", async t => {
+    const first = doc("a", "/a.sy", "First");
+    const second = doc("b", "/b.sy", "Second");
+    const opened = [];
+    const {store, view, root} = mount(t, {}, "tab", {
+        bookmarkCardPreferences: {sort: "tree"},
+        bookmarkGroups: [{id: "g", name: "Favorites", docs: [first.id, second.id]}],
+    }, {open: id => opened.push(id)});
+    store.loadBookmarkItems = async group => group.docs.map(id => ({...([first, second].find(item => item.id === id)), bookmarkReference: group.id}));
+    store.preparePreviews = async () => {};
+    await view.selectBookmarkGroup("g");
+    const card = root.querySelector('[data-doc-id="a"]');
+    const footer = card.querySelector(".ct-card-footer");
+    const menu = card.querySelector(".ct-card-menu");
+    footer.querySelector(".ct-card-date").click();
+    assert.deepEqual(opened, ["a"]);
+
+    const transfer = {effectAllowed: "", setData() {}};
+    const event = new window.Event("dragstart", {bubbles: true, cancelable: true});
+    Object.defineProperty(event, "dataTransfer", {value: transfer});
+    menu.dispatchEvent(event);
+    assert.equal(event.defaultPrevented, true);
+    assert.equal(view.reorderDrag || null, null);
+});
+
+test("bookmark layouts and grouping remember each width while density and sorting remain shared within bookmarks", async t => {
+    const entries = [doc("a", "/a.sy", "Alpha"), doc("b", "/b.sy", "Beta")];
+    const {store, view, root} = mount(t, {"/": entries}, "dock", {
+        bookmarkGroups: [{id: "g", name: "Reading", docs: ["a", "b"]}],
+    });
+    store.loadBookmarkItems = async () => entries;
+    store.preparePreviews = async () => {};
+    await store.start();
+    await view.selectBookmarkGroup("g");
+    view.updateLayout(310);
+    view.setMoreOpen(true);
+    choose(root, "layout", "masonry");
+    choose(root, "density", "compact");
+    choose(root, "sort", "updated");
+    choose(root, "grouping", "month");
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.dataset.grouping, "month");
+    assert.equal(store.narrowCardLayout, "list");
+    assert.equal(store.narrowCardGrouping, "none");
+    assert.equal(store.cardDensity, "standard");
+    assert.equal(store.sort, "tree");
+
+    view.updateLayout(600);
+    assert.equal(root.dataset.layout, undefined);
+    assert.equal(root.dataset.grouping, "none");
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(view.sortSelect.value, "updated");
+    view.setMoreOpen(true);
+    choose(root, "layout", "list");
+    choose(root, "grouping", "color");
+    view.updateLayout(310);
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.dataset.grouping, "month");
+    assert.equal(root.dataset.cardDensity, "compact");
+    assert.equal(view.sortSelect.value, "updated");
+    view.leaveBookmarkGroup();
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.grouping, "none");
+    assert.equal(root.dataset.cardDensity, "standard");
+    assert.equal(view.sortSelect.value, "tree");
+    await view.selectBookmarkGroup("g");
+    assert.equal(root.dataset.layout, "masonry");
+    assert.equal(root.dataset.grouping, "month");
+    view.updateLayout(600);
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(root.dataset.grouping, "color");
+    assert.equal(view.sortSelect.value, "updated");
+});
+
+test("bookmark preference changes synchronize bookmark views and leave document views untouched", async t => {
+    const entries = [doc("a", "/a.sy", "Alpha"), doc("b", "/b.sy", "Beta")];
+    const {store, view, root} = mount(t, {"/": entries}, "tab", {
+        bookmarkGroups: [{id: "g", name: "Reading", docs: ["a", "b"]}, {id: "other", name: "Other", docs: ["b", "a"]}],
+    });
+    store.loadBookmarkItems = async group => group.docs.map(id => entries.find(item => item.id === id));
+    store.preparePreviews = async () => {};
+    const dockRoot = document.body.appendChild(document.createElement("div"));
+    const dock = new CardTreeView(dockRoot, store, {open() {}}, "dock");
+    const otherRoot = document.body.appendChild(document.createElement("div"));
+    const other = new CardTreeView(otherRoot, store, {open() {}});
+    try {
+        await store.start();
+        await dock.selectBookmarkGroup("g");
+        await other.selectBookmarkGroup("other");
+        view.showSearch(true);
+        view.search.value = "Alpha";
+        view.updateFilter();
+        view.scroller.scrollTop = 120;
+        const documentCard = root.querySelector(".ct-card");
+        documentCard.querySelector(".ct-card-main").focus();
+        dock.setMoreOpen(true);
+        choose(dockRoot, "sort", "title");
+        choose(dockRoot, "density", "compact");
+        choose(dockRoot, "layout", "list");
+        choose(dockRoot, "grouping", "month");
+        assert.equal(root.querySelector(".ct-card"), documentCard);
+        assert.equal(document.activeElement, documentCard.querySelector(".ct-card-main"));
+        assert.equal(view.scroller.scrollTop, 120);
+        assert.equal(view.search.value, "Alpha");
+        assert.equal(root.dataset.layout, undefined);
+        assert.equal(root.dataset.grouping, "none");
+        assert.equal(root.dataset.cardDensity, "standard");
+        assert.equal(view.sortSelect.value, "tree");
+        for (const bookmarkRoot of [dockRoot, otherRoot]) {
+            assert.equal(bookmarkRoot.dataset.layout, "list");
+            assert.equal(bookmarkRoot.dataset.grouping, "month");
+            assert.equal(bookmarkRoot.dataset.cardDensity, "compact");
+            assert.equal(bookmarkRoot.querySelector(".ct-sort-select").value, "title");
+        }
+
+        const bookmarkCards = [dockRoot.querySelector(".ct-card"), otherRoot.querySelector(".ct-card")];
+        dock.scroller.scrollTop = 75;
+        other.scroller.scrollTop = 85;
+        view.setMoreOpen(true);
+        choose(root, "sort", "updated");
+        choose(root, "density", "compact");
+        choose(root, "layout", "list");
+        choose(root, "grouping", "color");
+        assert.equal(dockRoot.querySelector(".ct-card"), bookmarkCards[0]);
+        assert.equal(otherRoot.querySelector(".ct-card"), bookmarkCards[1]);
+        assert.equal(dock.scroller.scrollTop, 75);
+        assert.equal(other.scroller.scrollTop, 85);
+        assert.equal(dockRoot.dataset.grouping, "month");
+        assert.equal(dock.sortSelect.value, "title");
+        assert.equal(other.sortSelect.value, "title");
+    } finally {
+        dock.destroy();
+        other.destroy();
+    }
+});
+
+test("bookmark cards reorder within their group in grid and list layouts", async t => {
+    const first = doc("a", "/a.sy", "First");
+    const second = doc("b", "/b.sy", "Second");
+    const {store, view, root} = mount(t, {}, "tab", {
+        sort: "title", bookmarkCardPreferences: {sort: "tree"},
+        bookmarkGroups: [{id: "g", name: "Favorites", docs: [first.id, second.id]}],
+    });
+    store.loadBookmarkItems = async group => group.docs.map(id => [first, second].find(item => item.id === id));
+    store.preparePreviews = async () => {};
+    await view.selectBookmarkGroup("g");
+    const transfer = {effectAllowed: "", setData() {}};
+    const dispatch = (node, type, x, y) => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {
+            dataTransfer: {value: transfer}, clientX: {value: x}, clientY: {value: y},
+        });
+        node.dispatchEvent(event);
+        return event;
+    };
+    const firstCard = () => root.querySelector('[data-bookmark-reorder-id="a"]');
+    const secondCard = () => root.querySelector('[data-bookmark-reorder-id="b"]');
+    assert.equal(firstCard().draggable, true);
+    secondCard().getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100});
+
+    dispatch(firstCard(), "dragstart", 0, 0);
+    assert.equal(dispatch(secondCard(), "dragover", 80, 10).defaultPrevented, true);
+    dispatch(secondCard(), "drop", 80, 10);
+    await new Promise(setImmediate);
+    assert.deepEqual(store.bookmarkGroup("g").docs, ["b", "a"]);
+
+    store.setCardLayout("list", false, true);
+    assert.equal(root.dataset.layout, "list");
+    assert.equal(store.wideCardLayout, "grid");
+    const source = firstCard();
+    const target = secondCard();
+    assert.equal(source.draggable, true);
+    target.getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100});
+    dispatch(source, "dragstart", 0, 0);
+    assert.equal(dispatch(target, "dragover", 80, 10).defaultPrevented, true);
+    dispatch(target, "drop", 80, 10);
+    await new Promise(setImmediate);
+    assert.deepEqual(store.bookmarkGroup("g").docs, ["a", "b"]);
+
+});
+
+test("bookmark cards reorder within one month in two-column masonry", async t => {
+    const first = {...doc("a", "/a.sy", "First"), mtime: new Date(2026, 10, 15).getTime() / 1000};
+    const second = {...doc("b", "/b.sy", "Second"), mtime: new Date(2026, 10, 20).getTime() / 1000};
+    const third = {...doc("c", "/c.sy", "Third"), mtime: new Date(2026, 9, 20).getTime() / 1000};
+    const {store, view, root} = mount(t, {}, "mobile", {
+        sort: "updated", narrowCardLayout: "masonry", narrowCardGrouping: "month",
+        bookmarkGroups: [{id: "g", name: "Favorites", docs: [first.id, second.id, third.id]}],
+    });
+    store.loadBookmarkItems = async group => group.docs.map(id => [first, second, third].find(item => item.id === id));
+    store.preparePreviews = async () => {};
+    await view.selectBookmarkGroup("g");
+    assert.equal(root.dataset.layout, "masonry");
+    const card = id => root.querySelector(`[data-bookmark-reorder-id="${id}"]`);
+    const [firstCard, secondCard, thirdCard] = [card("a"), card("b"), card("c")];
+    assert.ok(firstCard && secondCard && thirdCard);
+    assert.equal(firstCard.dataset.bookmarkReorderScope, secondCard.dataset.bookmarkReorderScope);
+    assert.notEqual(firstCard.dataset.bookmarkReorderScope, thirdCard.dataset.bookmarkReorderScope);
+    const transfer = {effectAllowed: "", dropEffect: "", setData() {}};
+    const dispatch = (node, type, x) => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {dataTransfer: {value: transfer}, clientX: {value: x}, clientY: {value: 10}});
+        node.dispatchEvent(event);
+        return event;
+    };
+    secondCard.getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100});
+    dispatch(firstCard, "dragstart", 0);
+    assert.equal(dispatch(secondCard, "dragover", 80).defaultPrevented, true);
+    dispatch(secondCard, "drop", 80);
+    await new Promise(setImmediate);
+    assert.deepEqual(store.bookmarkGroup("g").docs, ["b", "a", "c"]);
+
+    dispatch(secondCard, "dragstart", 0);
+    assert.equal(dispatch(thirdCard, "dragover", 80).defaultPrevented, false);
+    assert.equal(dispatch(thirdCard, "drop", 80).defaultPrevented, false);
+    view.clearReorderDrag();
+});
+
+test("custom-sorted document tree rows reorder only among siblings", async t => {
+    const first = doc("a", "/a.sy", "First");
+    const second = doc("b", "/b.sy", "Second");
+    const {store, view, root} = mount(t, {});
+    window.siyuan = {config: {}};
+    store.notebooks = [{id: "box", name: "Notebook"}];
+    store.api.childrenWithMetadata = async (notebook, path) => ({
+        docs: path === "/" ? [first, second] : [], effectiveSortMode: path === "/" ? 6 : 0,
+    });
+    const moves = [];
+    store.api.reorderDocuments = async (...args) => { moves.push(args.slice(0, 3)); return {changed: true}; };
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    await store.toggle("box", "/");
+    const row = id => root.querySelector(`[data-tree-key="box:/${id}.sy"]`);
+    const source = row("a");
+    const target = row("b");
+    assert.equal(source.dataset.documentReorderId, "a");
+    assert.equal(target.dataset.documentReorderId, "b");
+    const transfer = {effectAllowed: "", setData() {}};
+    const dispatch = (node, type, y) => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {dataTransfer: {value: transfer}, clientX: {value: 0}, clientY: {value: y}});
+        node.dispatchEvent(event);
+        return event;
+    };
+    target.getBoundingClientRect = () => ({top: 0, bottom: 100, height: 100});
+    dispatch(source, "dragstart", 0);
+    assert.equal(dispatch(target, "dragover", 80).defaultPrevented, true);
+    dispatch(target, "drop", 80);
+    await new Promise(setImmediate);
+    assert.deepEqual(moves, [["a", "b", true]]);
+    assert.equal(source.hasAttribute("data-reorder-dragging"), false);
+    assert.equal(view.reorderDrag, null);
+});
+
+test("ungrouped cards reorder with native custom tree sorting and show an insertion position", async t => {
+    const first = doc("a", "/a.sy", "First");
+    const second = doc("b", "/b.sy", "Second");
+    const {store, root} = mount(t, {});
+    window.siyuan = {config: {}};
+    store.notebooks = [{id: "box", name: "Notebook"}];
+    store.api.childrenWithMetadata = async (notebook, path) => ({
+        docs: path === "/" ? [first, second] : [], effectiveSortMode: path === "/" ? 6 : 0,
+    });
+    const moves = [];
+    store.api.reorderDocuments = async (...args) => { moves.push(args.slice(0, 3)); return {changed: true}; };
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    const card = id => root.querySelector(`[data-document-reorder-id="${id}"]`);
+    const source = card("a");
+    const target = card("b");
+    assert.ok(source && target);
+    assert.equal(source.draggable, true);
+    target.getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100});
+    const transfer = {effectAllowed: "", dropEffect: "", setData() {}};
+    const dispatch = (node, type, x) => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {dataTransfer: {value: transfer}, clientX: {value: x}, clientY: {value: 10}});
+        node.dispatchEvent(event);
+        return event;
+    };
+    dispatch(source, "dragstart", 0);
+    assert.equal(dispatch(target, "dragover", 80).defaultPrevented, true);
+    assert.equal(target.dataset.reorderPosition, "after");
+    dispatch(target, "drop", 80);
+    await new Promise(setImmediate);
+    assert.deepEqual(moves, [["a", "b", true]]);
 });

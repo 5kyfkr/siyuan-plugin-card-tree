@@ -1,6 +1,6 @@
-import {Plugin, Setting, Dialog, confirm, getActiveEditor, getAllEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
+import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getAllEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
-import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
+import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
@@ -15,12 +15,24 @@ const TREE_COMMANDS = new Set([
     "renamenotebook", "boxDocFeatureChanged",
     "heading2doc", "li2doc", "createdailynote", "docsImported", "notebookIconChanged",
 ]);
+const TREE_SORT_GROUPS = [
+    [["fileNameASC", 0, "文件名升序"], ["fileNameDESC", 1, "文件名降序"],
+        ["fileNameNatASC", 4, "文件名自然升序"], ["fileNameNatDESC", 5, "文件名自然降序"]],
+    [["createdASC", 9, "创建时间升序"], ["createdDESC", 10, "创建时间降序"],
+        ["modifiedASC", 2, "修改时间升序"], ["modifiedDESC", 3, "修改时间降序"]],
+    [["refCountASC", 7, "引用数升序"], ["refCountDESC", 8, "引用数降序"]],
+    [["docSizeASC", 11, "文档大小升序"], ["docSizeDESC", 12, "文档大小降序"]],
+    [["subDocCountASC", 13, "子文档数升序"], ["subDocCountDESC", 14, "子文档数降序"]],
+    [["customSort", 6, "自定义排序"]],
+];
 
 export default class CardTreePlugin extends Plugin {
     async onload() {
         this.views = new Map();
         this.disposed = false;
         this.pendingLocate = null;
+        this.followTabGeneration = 0;
+        this.followTabTimer = null;
         this.storeStartPromise = null;
         this.pendingSettings = null;
         this.pendingBookmarkSave = false;
@@ -44,7 +56,8 @@ export default class CardTreePlugin extends Plugin {
                 this.store.setCardHeight(this.cardHeightDrafts.compactCardHeight, true);
             },
         });
-        const addSwitch = (title, description, checked, onChange, disabled = false) => this.setting.addItem({
+        const conditionalSwitches = new Map();
+        const addSwitch = (title, description, checked, onChange, disabled = false, visible) => this.setting.addItem({
             title, description,
             createActionElement: () => {
                 const input = document.createElement("input");
@@ -54,7 +67,16 @@ export default class CardTreePlugin extends Plugin {
                 input.setAttribute("aria-label", title);
                 input.checked = checked();
                 input.disabled = disabled;
-                input.addEventListener("change", () => onChange(input.checked));
+                if (visible) {
+                    const updateVisibility = () => input.closest(".b3-label")?.classList.toggle("fn__none", !visible());
+                    conditionalSwitches.set(title, updateVisibility);
+                    // SiYuan wraps the returned control in its setting row synchronously.
+                    queueMicrotask(updateVisibility);
+                }
+                input.addEventListener("change", () => {
+                    onChange(input.checked);
+                    conditionalSwitches.forEach(update => update());
+                });
                 return input;
             },
         });
@@ -65,6 +87,33 @@ export default class CardTreePlugin extends Plugin {
             }, this.mobile);
         addSwitch("文档树自动跟随展开", "浏览卡片时，自动展开文档树中的上级路径并滚动到当前层级。默认关闭，仍可手动定位。",
             () => this.store.autoExpandTree, enabled => this.store.setAutoExpandTree(enabled));
+        addSwitch("跟随当前页签展开文档树", "切换思源文档页签时，自动展开并定位对应的文档树路径，不切换卡片页或编辑器焦点。默认关闭。",
+            () => this.store.followActiveTab, enabled => {
+                this.store.setFollowActiveTab(enabled);
+                if (enabled) this.scheduleActiveTabFollow(getActiveEditor(false)?.protyle);
+                else this.cancelActiveTabFollow();
+            });
+        addSwitch("切换页签时恢复展开状态", "开启页签跟随后，切换文档时收起上次自动展开的路径，保留原先展开和手动展开的分支。默认开启。",
+            () => this.store.restoreTreeAfterTabSwitch, enabled => this.store.setRestoreTreeAfterTabSwitch(enabled),
+            false, () => this.store.followActiveTab);
+        this.setting.addItem({
+            title: "卡片页进入层级",
+            description: "设置点击文档后进入卡片页的最低层级。笔记本直属文档为第 1 层，低于设定层级时点击标题打开正文，行首箭头仍用于展开文档树。默认第 1 层。",
+            createActionElement: () => {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.setAttribute("aria-label", "卡片页进入层级");
+                for (let depth = MIN_CARD_ENTRY_DEPTH; depth <= MAX_CARD_ENTRY_DEPTH; depth++) {
+                    const option = document.createElement("option");
+                    option.value = String(depth);
+                    option.textContent = depth === 1 ? "第 1 层（笔记本直属）" : `第 ${depth} 层`;
+                    select.append(option);
+                }
+                select.value = String(this.store.minCardEntryDepth);
+                select.addEventListener("change", () => this.store.setMinCardEntryDepth(select.value));
+                return select;
+            },
+        });
         const heightRange = `范围 ${MIN_CARD_HEIGHT}–${MAX_CARD_HEIGHT} px。`;
         for (const [key, title, description] of [
             ["cardHeight", "卡片高度上限", "适用于桌面工作台和宽停靠面板。网格中每行按内容调整高度，超出上限的摘要会截短。"],
@@ -276,13 +325,13 @@ export default class CardTreePlugin extends Plugin {
             data: {},
             config: {
                 position: "RightTop", size: {width: 420, height: 500},
-                icon: "iconFiles", title: "子笔记卡片", index: 0, show: true,
+                icon: "iconFiles", title: "卡片文档树", hotkey: "", index: 0, show: true,
             },
             init() { plugin.mount(this.element, "dock"); },
             destroy() { plugin.unmount(this.element); },
         });
         this.addTopBar({icon: "iconFiles", title: "打开卡片文档树", position: "right", callback: () => this.openWorkspace()});
-        this.addCommand({langKey: "openCardTree", langText: "打开卡片文档树", callback: () => this.openWorkspace()});
+        this.addCommand({langKey: "openCardTree", langText: "打开卡片文档树页签", callback: () => this.openWorkspace()});
         this.addCommand({langKey: "locateCurrentDocument", langText: "定位当前文档", callback: () => this.locateCurrentDocument()});
         this.onNativeClick = event => {
             if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !this.views.size) return;
@@ -323,8 +372,10 @@ export default class CardTreePlugin extends Plugin {
             // SiYuan records the view asynchronously after switching editors.
             this.recentTimer = setTimeout(() => this.store.loadRecentDocs(), 500);
         };
+        this.onSwitchProtyle = ({detail} = {}) => this.scheduleActiveTabFollow(detail?.protyle);
         this.eventBus.on("loaded-protyle-static", this.onRecentDoc);
         this.eventBus.on("switch-protyle", this.onRecentDoc);
+        this.eventBus.on("switch-protyle", this.onSwitchProtyle);
         this.onBlockMenu = ({detail}) => this.addBlockBookmarkMenu(detail);
         this.eventBus.on("click-blockicon", this.onBlockMenu);
         this.onDocumentMenu = ({detail}) => this.addBookmarkMenu(detail?.menu, detail?.data?.rootID, "文档");
@@ -385,6 +436,7 @@ export default class CardTreePlugin extends Plugin {
             notice: message => showMessage(message, 2500, "info"),
             error: error => showMessage(error.message, 5000, "error"),
             menuError: error => showMessage("无法打开文档菜单：" + error.message, 3500, "error"),
+            openTreeSortMenu: trigger => this.openTreeSortMenu(view, trigger),
             pin: async (doc, pinned) => {
                 try { await this.store.setPinned(doc, pinned); }
                 catch (error) { showMessage((pinned ? "置顶失败：" : "取消置顶失败：") + error.message, 3500, "error"); }
@@ -395,9 +447,13 @@ export default class CardTreePlugin extends Plugin {
             }) : undefined,
             rebuildIndex: () => this.rebuildDataIndex(),
             createNotebook: () => this.createNotebook(),
+            createEncryptedNotebook: () => this.createEncryptedNotebook(),
         }, host, this.mobile);
         this.views.set(root, view);
         this.storeStartPromise ||= this.store.start();
+        if (this.views.size === 1 && this.store.followActiveTab) {
+            this.scheduleActiveTabFollow(getActiveEditor(false)?.protyle);
+        }
         Promise.resolve(this.storeStartPromise).then(() => {
             this.watchPinnedDocs();
             view.restoreBookmarkGroup();
@@ -407,6 +463,31 @@ export default class CardTreePlugin extends Plugin {
             this.pendingLocate = null;
             Promise.resolve(this.storeStartPromise).then(() => this.revealDocument(pending, view));
         }
+    }
+
+    openTreeSortMenu(view, trigger) {
+        const sortMode = window.siyuan?.config?.fileTree?.sort;
+        if (!this.store.selection || window.siyuan?.config?.readonly) return;
+        this.treeSortMenu?.close();
+        let menu;
+        menu = new Menu("card-tree-sort", () => {
+            if (this.treeSortMenu === menu) this.treeSortMenu = null;
+        }, true);
+        this.treeSortMenu = menu;
+        const languages = window.siyuan?.languages || {};
+        const addOption = ([key, mode, fallback]) => menu.addItem({
+            id: key,
+            label: languages[key] || fallback,
+            iconHTML: "",
+            checked: sortMode === mode,
+            click: () => view.run(() => this.store.setGlobalTreeSortMode(mode)),
+        });
+        TREE_SORT_GROUPS.forEach((group, index) => {
+            if (index) menu.addItem({type: "separator"});
+            group.forEach(addOption);
+        });
+        const bounds = trigger.getBoundingClientRect();
+        menu.open({x: bounds.left, y: bounds.bottom, w: bounds.width, h: bounds.height, target: trigger});
     }
 
     currentBookmarkDocumentId() {
@@ -425,6 +506,37 @@ export default class CardTreePlugin extends Plugin {
             }
         }
         return latestId;
+    }
+
+    scheduleActiveTabFollow(protyle) {
+        clearTimeout(this.followTabTimer);
+        this.followTabTimer = null;
+        const generation = ++this.followTabGeneration;
+        const target = {id: protyle?.block?.rootID, notebookId: protyle?.notebookId};
+        if (this.disposed || !this.store?.followActiveTab || !this.views.size || !target.id || !target.notebookId) return;
+        this.followTabTimer = setTimeout(() => {
+            this.followTabTimer = null;
+            void this.followActiveTabDocument(target, generation);
+        }, 120);
+    }
+
+    cancelActiveTabFollow() {
+        clearTimeout(this.followTabTimer);
+        this.followTabTimer = null;
+        this.followTabGeneration++;
+    }
+
+    async followActiveTabDocument(target, generation) {
+        try {
+            await this.storeStartPromise;
+            if (this.disposed || !this.store.followActiveTab || generation !== this.followTabGeneration) return;
+            const isCurrent = () => !this.disposed && this.store.followActiveTab && generation === this.followTabGeneration;
+            const doc = await this.store.locateDocument(target.id, target.notebookId, {treeOnly: true, followTab: true, isCurrent});
+            if (!doc || this.disposed || !this.store.followActiveTab || generation !== this.followTabGeneration) return;
+            for (const view of this.views.values()) view.focusTreeDocument(doc, {focus: false});
+        } catch (error) {
+            if (!this.disposed && error?.name !== "AbortError") console.warn("[card-tree] Could not follow the active tab", error);
+        }
     }
 
     async locateCurrentDocument(view) {
@@ -495,6 +607,114 @@ export default class CardTreePlugin extends Plugin {
                 }
             },
         });
+    }
+
+    async createEncryptedNotebook() {
+        if (this.disposed) return;
+        try {
+            const status = await this.store.api.encryptedNotebookStatus(this.store.controller.signal);
+            if (status?.enabled === false || status?.state === "Disabled") {
+                showMessage("请先在思源设置中启用加密笔记本", 4500, "info");
+                return;
+            }
+        } catch (error) {
+            if (!this.disposed && error?.name !== "AbortError") {
+                showMessage("无法读取加密笔记本状态：" + error.message, 5000, "error");
+            }
+            return;
+        }
+
+        let clearFields = () => {};
+        const dialog = new Dialog({
+            title: "新建加密笔记本",
+            content: `
+                <div class="ct-encrypted-notebook-dialog">
+                    <label class="ct-encrypted-notebook-field">
+                        <span>笔记本名称</span>
+                        <input class="b3-text-field ct-encrypted-notebook-name" type="text" maxlength="128" autocomplete="off" placeholder="输入笔记本名称">
+                    </label>
+                    <label class="ct-encrypted-notebook-field">
+                        <span>主密码</span>
+                        <input class="b3-text-field ct-encrypted-notebook-password" type="password" autocomplete="new-password" placeholder="输入加密笔记本主密码">
+                    </label>
+                    <label class="ct-encrypted-notebook-field">
+                        <span>确认主密码</span>
+                        <input class="b3-text-field ct-encrypted-notebook-confirm" type="password" autocomplete="new-password" placeholder="再次输入主密码">
+                    </label>
+                    <p class="ct-encrypted-notebook-hint">主密码用于解锁所有加密笔记本，插件不会保存。</p>
+                    <div class="ct-encrypted-notebook-actions">
+                        <button type="button" class="b3-button b3-button--cancel ct-encrypted-notebook-cancel">取消</button>
+                        <button type="button" class="b3-button b3-button--primary ct-encrypted-notebook-submit">创建</button>
+                    </div>
+                </div>`,
+            width: "420px",
+            destroyCallback: () => clearFields(),
+        });
+        const root = dialog.element.querySelector(".ct-encrypted-notebook-dialog");
+        if (!root) {
+            dialog.destroy();
+            showMessage("无法打开新建加密笔记本窗口", 5000, "error");
+            return;
+        }
+        const name = root.querySelector(".ct-encrypted-notebook-name");
+        const password = root.querySelector(".ct-encrypted-notebook-password");
+        const confirmation = root.querySelector(".ct-encrypted-notebook-confirm");
+        const submit = root.querySelector(".ct-encrypted-notebook-submit");
+        const cancel = root.querySelector(".ct-encrypted-notebook-cancel");
+        let pending = false;
+        clearFields = () => {
+            name.value = "";
+            password.value = "";
+            confirmation.value = "";
+        };
+        const close = () => {
+            clearFields();
+            dialog.destroy();
+        };
+        cancel.addEventListener("click", close);
+        const submitForm = async () => {
+            const notebookName = name.value.trim();
+            const secret = password.value;
+            if (pending || this.disposed) return;
+            if (!notebookName) {
+                name.focus();
+                showMessage("请输入笔记本名称", 2500, "info");
+                return;
+            }
+            if (!secret) {
+                password.focus();
+                showMessage("请输入主密码", 2500, "info");
+                return;
+            }
+            if (secret !== confirmation.value) {
+                confirmation.focus();
+                showMessage("两次输入的主密码不一致", 2500, "info");
+                return;
+            }
+            pending = true;
+            submit.disabled = true;
+            try {
+                const result = await this.store.api.createEncryptedNotebook(notebookName, secret, this.store.controller.signal);
+                close();
+                const created = result?.notebook;
+                await this.store.refresh(created?.id ? this.store.notebookSelection(created) : undefined);
+                showMessage("加密笔记本已创建", 2500, "info");
+            } catch (error) {
+                if (!this.disposed && error?.name !== "AbortError") {
+                    showMessage("新建加密笔记本失败：" + error.message, 5000, "error");
+                    submit.disabled = false;
+                    pending = false;
+                }
+            }
+        };
+        submit.addEventListener("click", submitForm);
+        [name, password, confirmation].forEach(input => input.addEventListener("keydown", event => {
+            if (event.key === "Enter") {
+                event.preventDefault();
+                submit.click();
+            }
+        }));
+        name.focus();
     }
 
     addBlockBookmarkMenu({menu, blockElements} = {}) {
@@ -733,6 +953,8 @@ export default class CardTreePlugin extends Plugin {
 
     async onunload() {
         this.disposed = true;
+        this.treeSortMenu?.close();
+        this.treeSortMenu = null;
         this.hoverPreview?.destroy();
         this.workspaceDialog?.destroy();
         clearTimeout(this.saveTimer);
@@ -740,6 +962,7 @@ export default class CardTreePlugin extends Plugin {
         clearTimeout(this.treeSettingsTimer);
         clearTimeout(this.contentTimer);
         clearTimeout(this.recentTimer);
+        this.cancelActiveTabFollow();
         clearTimeout(this.pinsRefreshTimer);
         clearTimeout(this.pinsReconnectTimer);
         if (this.pinsSocket) {
@@ -755,6 +978,7 @@ export default class CardTreePlugin extends Plugin {
             this.eventBus.off("loaded-protyle-static", this.onRecentDoc);
             this.eventBus.off("switch-protyle", this.onRecentDoc);
         }
+        if (this.onSwitchProtyle) this.eventBus.off("switch-protyle", this.onSwitchProtyle);
         if (this.onSync) {
             this.eventBus.off("sync-end", this.onSyncEnd);
             window.removeEventListener("focus", this.onWindowFocus);
