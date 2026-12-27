@@ -55,7 +55,6 @@ jobs:
         with:
           files: |
             releases/package.zip
-            releases/siyuan-plugin-card-tree-*.zip
           body_path: ${{ steps.notes.outputs.path }}
           generate_release_notes: ${{ github.event_name == 'push' && steps.notes.outputs.has_compare != 'true' }}
           fail_on_unmatched_files: true
