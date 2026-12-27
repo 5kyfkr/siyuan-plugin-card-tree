@@ -1254,9 +1254,16 @@ export class CardTreeView {
     }
 
     async selectTreeDoc(doc) {
+        const boxDocEnabled = window.siyuan?.config?.fileTree?.boxDocEnabled === true;
+        if (boxDocEnabled && !doc.id && doc.path === "/" && doc.notebookId) {
+            this.actions.open(doc.notebookId, this.dock);
+            return;
+        }
         if (doc.id === doc.notebookId) {
             const notebook = this.store.notebooks.find(item => item.id === doc.notebookId);
-            if (notebook) await this.store.select(this.store.notebookSelection(notebook));
+            if (boxDocEnabled) {
+                this.actions.open(doc.id, this.dock);
+            } else if (notebook) await this.store.select(this.store.notebookSelection(notebook));
             return;
         }
         const depth = (doc.path || `/${doc.id}.sy`).split("/").filter(Boolean).length;

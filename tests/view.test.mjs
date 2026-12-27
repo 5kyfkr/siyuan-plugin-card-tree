@@ -1031,6 +1031,20 @@ test("notebook root and cover have different native targets, blocks and empty sp
     assert.equal(requests.length, 2);
 });
 
+test("a notebook row opens its root document when box-document mode is enabled", async t => {
+    const opened = [];
+    const {view, store, root} = mount(t, {"/": []}, "tab", {}, {
+        open(id, dock) { opened.push({id, dock}); },
+    });
+    window.siyuan = {config: {fileTree: {boxDocEnabled: true}}};
+    await store.start();
+    const row = root.querySelector(".ct-notebook-tree .ct-tree-row");
+    row.querySelector(".ct-tree-arrow").click();
+    assert.deepEqual(opened, []);
+    row.click();
+    assert.deepEqual(opened, [{id: "box", dock: false}]);
+});
+
 test("failed native lookups fall back to the local commands unless canceled", async t => {
     const {view, store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]});
     await store.start();
