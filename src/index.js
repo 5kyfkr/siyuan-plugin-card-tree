@@ -49,6 +49,19 @@ export default class CardTreePlugin extends Plugin {
         catch (error) { console.warn("[card-tree] Settings could not be loaded", error); }
         if (this.disposed) return;
         this.store = new CardTreeStore(new KernelAPI(), settings, (data, bookmarksChanged) => this.scheduleSave(data, bookmarksChanged));
+        this.calendarDirty = {visible: false, lastMode: false, week: false, notebookId: false};
+        this.calendarLocalVersions = {visible: 0, lastMode: 0, week: 0, notebookId: 0};
+        this.unsubscribeCalendarSync = this.store.subscribe(change => {
+            if (change.calendarSync) return;
+            const mark = field => {
+                this.calendarDirty[field] = true;
+                this.calendarLocalVersions[field]++;
+            };
+            if (change.calendarVisibility) mark("visible");
+            if (change.calendarMode) mark("lastMode");
+            if (change.calendarView) mark("week");
+            if (change.diarySettings) mark("notebookId");
+        });
         this.diaryService = new DiaryService(this.store.api, () => this.store.diary, () => this.store.notebooks,
             () => this.app?.appId || window.siyuan?.app?.appId || window.siyuan?.config?.appId || "");
         this.hoverPreview = new NativeTreeHoverPreview(this.store.api, this.eventBus);
@@ -1121,15 +1134,53 @@ export default class CardTreePlugin extends Plugin {
         return this.writeQueue;
     }
 
+    mergeCalendarSettings(local = {}, latest = {}, dirty = {}) {
+        const localCalendar = local.calendar || {};
+        const remoteCalendar = latest && typeof latest === "object" && latest.calendar && typeof latest.calendar === "object"
+            ? latest.calendar : {};
+        const localDiary = local.diary || {};
+        const remoteDiary = latest && typeof latest === "object" && latest.diary && typeof latest.diary === "object"
+            ? latest.diary : {};
+        const localMode = localCalendar.lastMode === "activity" ? "activity" : "diary";
+        const remoteMode = remoteCalendar.lastMode === "activity" || remoteCalendar.lastMode === "diary"
+            ? remoteCalendar.lastMode : localMode;
+        return {
+            calendar: {
+                enabled: typeof remoteCalendar.enabled === "boolean" ? remoteCalendar.enabled : localCalendar.enabled !== false,
+                visible: dirty.visible ? localCalendar.visible === true
+                    : typeof remoteCalendar.visible === "boolean" ? remoteCalendar.visible : localCalendar.visible === true,
+                lastMode: dirty.lastMode ? localMode : remoteMode,
+                week: dirty.week ? localCalendar.week !== false
+                    : typeof remoteCalendar.week === "boolean" ? remoteCalendar.week : localCalendar.week !== false,
+            },
+            diary: {
+                notebookId: dirty.notebookId ? String(localDiary.notebookId || "")
+                    : typeof remoteDiary.notebookId === "string" ? remoteDiary.notebookId : String(localDiary.notebookId || ""),
+            },
+        };
+    }
+
+    applyRemoteCalendarSettings(settings) {
+        if (this.disposed || !this.store || !settings || typeof settings !== "object") return false;
+        const merged = this.mergeCalendarSettings(
+            {calendar: {...this.store.calendar}, diary: {...this.store.diary}},
+            settings,
+            this.calendarDirty,
+        );
+        return this.store.applySyncedCalendarSettings(merged);
+    }
+
     onDataChanged() {
-        if (this.disposed || !this.store || this.pendingBookmarkSave) return this.writeQueue;
+        if (this.disposed || !this.store) return this.writeQueue;
         const groups = this.store.bookmarkGroups;
         return this.queueSettingsTask(async () => {
-            if (this.disposed || groups !== this.store.bookmarkGroups) return;
+            if (this.disposed) return;
             const settings = await this.loadData(SETTINGS_FILE);
-            if (!this.disposed && groups === this.store.bookmarkGroups) {
+            if (this.disposed) return;
+            if (!this.pendingBookmarkSave && groups === this.store.bookmarkGroups) {
                 this.store.applySyncedBookmarkGroups(settings?.bookmarkGroups);
             }
+            this.applyRemoteCalendarSettings(settings);
         });
     }
 
@@ -1137,12 +1188,14 @@ export default class CardTreePlugin extends Plugin {
         if (!this.pendingSettings) return this.writeQueue;
         const settings = this.pendingSettings;
         const bookmarksChanged = this.pendingBookmarkSave;
+        const dirty = {...this.calendarDirty};
+        const versions = {...this.calendarLocalVersions};
         this.pendingSettings = null;
         this.pendingBookmarkSave = false;
         return this.queueSettingsTask(async () => {
+            const latest = await this.loadData(SETTINGS_FILE);
             if (!bookmarksChanged) {
                 // A navigation or appearance save can be queued before a remote bookmark update.
-                const latest = await this.loadData(SETTINGS_FILE);
                 if (Array.isArray(latest?.bookmarkGroups)) {
                     if (!this.disposed && settings.bookmarkGroups === this.store.bookmarkGroups) {
                         this.store.applySyncedBookmarkGroups(latest.bookmarkGroups);
@@ -1150,8 +1203,15 @@ export default class CardTreePlugin extends Plugin {
                     settings.bookmarkGroups = latest.bookmarkGroups;
                 }
             }
+            const merged = this.mergeCalendarSettings(settings, latest, dirty);
+            settings.calendar = merged.calendar;
+            settings.diary = merged.diary;
             const response = await this.saveData(SETTINGS_FILE, settings);
             if (response?.code) throw new Error(response.msg || "保存插件数据失败");
+            if (!this.disposed) this.applyRemoteCalendarSettings(settings);
+            for (const field of Object.keys(versions)) {
+                if (this.calendarLocalVersions[field] === versions[field]) this.calendarDirty[field] = false;
+            }
         });
     }
 
@@ -1193,6 +1253,8 @@ export default class CardTreePlugin extends Plugin {
         }
         this.views?.forEach(view => view.destroy());
         this.views?.clear();
+        this.unsubscribeCalendarSync?.();
+        this.unsubscribeCalendarSync = null;
         this.store?.dispose();
         await this.flushSettings();
     }

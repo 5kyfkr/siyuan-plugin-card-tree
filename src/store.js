@@ -976,6 +976,28 @@ export class CardTreeStore {
         this.emit({diarySettings: true});
     }
 
+    applySyncedCalendarSettings(value = {}) {
+        const previousCalendar = this.calendar;
+        const previousDiary = this.diary;
+        const nextCalendar = normalizeCalendarSettings({...this.calendar, ...(value.calendar || {})});
+        const nextDiary = normalizeDiarySettings({...this.diary, ...(value.diary || {})});
+        const visibleChanged = previousCalendar.visible !== nextCalendar.visible;
+        const modeChanged = previousCalendar.lastMode !== nextCalendar.lastMode;
+        const viewChanged = previousCalendar.week !== nextCalendar.week;
+        const diaryChanged = previousDiary.notebookId !== nextDiary.notebookId;
+        const enabledChanged = previousCalendar.enabled !== nextCalendar.enabled;
+        if (!visibleChanged && !modeChanged && !viewChanged && !diaryChanged && !enabledChanged) return false;
+        this.calendar = nextCalendar;
+        this.diary = nextDiary;
+        const change = {calendarSync: true};
+        if (visibleChanged || enabledChanged) Object.assign(change, {calendarVisibility: true, treeSections: true});
+        if (modeChanged) change.calendarMode = true;
+        if (viewChanged) change.calendarView = true;
+        if (diaryChanged) change.diarySettings = true;
+        this.emit(change);
+        return true;
+    }
+
     setCalendarActivity(docs, date) {
         if (!this.calendarActivity) this.cardsBeforeCalendarActivity = this.cards;
         this.calendarActivity = {date, docs: Array.isArray(docs) ? docs : []};

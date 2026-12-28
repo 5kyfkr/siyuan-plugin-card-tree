@@ -564,6 +564,10 @@ export class CardTreeView {
                 this.layoutMasonryCards();
                 return;
             }
+            if (change.calendarSync) {
+                this.syncCalendarStateFromStore();
+                return;
+            }
             if (change.calendarVisibility) {
                 this.calendarVisible = this.store.calendar.visible;
                 this.syncCalendarToggle();
@@ -573,8 +577,25 @@ export class CardTreeView {
                 return;
             }
             if (change.calendarMode) {
+                const mode = this.store.calendar.lastMode;
+                if (this.calendarPrototype && this.calendarPrototype.mode !== mode) {
+                    this.calendarPrototype.mode = mode;
+                    if (mode === "diary") this.calendarPrototype.activitySelection = null;
+                    this.calendarPrototype.render();
+                    if (mode === "diary") this.store.clearCalendarActivity(true);
+                    else this.calendarPrototype.refresh({force: true});
+                }
                 this.renderCalendarResults();
                 this.renderStatus();
+                return;
+            }
+            if (change.calendarView) {
+                const week = this.store.calendar.week;
+                if (this.calendarPrototype && this.calendarPrototype.week !== week) {
+                    this.calendarPrototype.week = week;
+                    this.calendarPrototype.render();
+                    this.calendarPrototype.refresh();
+                }
                 return;
             }
             if (change.calendarActivity) {
@@ -587,7 +608,7 @@ export class CardTreeView {
                 }
             }
             if (change.diarySettings) {
-                this.calendarPrototype?.refresh();
+                this.calendarPrototype?.refresh({force: true});
                 return;
             }
             if (change.bookmarkColor) {
@@ -2453,6 +2474,32 @@ export class CardTreeView {
         this.calendarPrototype?.refresh({force});
         this.syncTreeSections();
         this.renderCalendarResults();
+    }
+
+    syncCalendarStateFromStore() {
+        this.calendarVisible = this.store.calendar.visible;
+        this.syncCalendarToggle();
+        this.syncTreeSections();
+        const prototype = this.calendarPrototype;
+        if (prototype) {
+            const mode = this.store.calendar.lastMode;
+            const week = this.store.calendar.week;
+            let changed = false;
+            if (prototype.mode !== mode) {
+                prototype.mode = mode;
+                if (mode === "diary") prototype.activitySelection = null;
+                changed = true;
+            }
+            if (prototype.week !== week) {
+                prototype.week = week;
+                changed = true;
+            }
+            if (changed) prototype.render();
+            if (mode === "diary") this.store.clearCalendarActivity(true);
+            if (this.calendarVisible) prototype.refresh({force: true});
+        }
+        this.renderCalendarResults();
+        this.renderStatus();
     }
 
     renderCalendarResults() {

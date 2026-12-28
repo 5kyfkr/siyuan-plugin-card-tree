@@ -1199,6 +1199,39 @@ test("saving view preferences does not replace newer bookmarks already on disk",
     assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["remote"]);
 });
 
+test("calendar and diary state syncs as one shared configuration across devices", async t => {
+    const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {
+        calendar: {enabled: true, visible: false, lastMode: "diary", week: true},
+        diary: {notebookId: "old"},
+    });
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+
+    setStoredSettings({
+        calendar: {enabled: true, visible: true, lastMode: "activity", week: false},
+        diary: {notebookId: "remote-one"},
+    });
+    await plugin.onDataChanged();
+    assert.deepEqual({...plugin.store.calendar}, {enabled: true, visible: true, lastMode: "activity", week: false});
+    assert.equal(plugin.store.diary.notebookId, "remote-one");
+    assert.equal(calls.saved.length, 0);
+
+    plugin.store.setCalendarMode("diary");
+    setStoredSettings({
+        calendar: {enabled: true, visible: false, lastMode: "activity", week: true},
+        diary: {notebookId: "remote-two"},
+    });
+    await plugin.onDataChanged();
+    assert.equal(plugin.store.calendar.visible, false);
+    assert.equal(plugin.store.calendar.lastMode, "diary");
+    assert.equal(plugin.store.calendar.week, true);
+    assert.equal(plugin.store.diary.notebookId, "remote-two");
+
+    await plugin.flushSettings();
+    const saved = calls.saved.at(-1).data;
+    assert.deepEqual({...saved.calendar}, {enabled: true, visible: false, lastMode: "diary", week: true});
+    assert.equal(saved.diary.notebookId, "remote-two");
+});
+
 test("bookmark card preferences survive a desktop-to-mobile reload and preserve newer bookmark data", async t => {
     const initial = {id: "reading", name: "Reading", docs: []};
     const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {bookmarkGroups: [initial]});
@@ -1258,8 +1291,10 @@ test("a late sync read cannot replace a newer local bookmark edit", async t => {
     const sync = plugin.onDataChanged("sync");
     await new Promise(setImmediate);
     plugin.store.setBookmark(initial.id, "local", true);
-    finishRead({bookmarkGroups: [{...initial, docs: ["remote"]}]});
+    const remote = {bookmarkGroups: [{...initial, docs: ["remote"]}]};
+    finishRead(remote);
     await sync;
+    plugin.loadData = async () => remote;
     await plugin.flushSettings();
     assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["old", "local"]);
     assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);

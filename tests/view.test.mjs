@@ -460,6 +460,34 @@ test("the sidebar calendar defaults to a week, switches to month, and today sele
     assert.equal(opened.at(-1)[2].created, true);
 });
 
+test("synced calendar settings update the mounted calendar without a reload", async t => {
+    const {store, view, root} = mount(t, {}, "tab", {
+        calendar: {enabled: true, visible: false, lastMode: "diary", week: true},
+        diary: {notebookId: "box"},
+    }, {
+        open() {},
+        calendarPrototype: {
+            notebook: "box",
+            mode: "diary",
+            week: true,
+            onLoad: async () => ({existing: new Set(), documents: new Map(), activity: new Map(), activityDocuments: new Map()}),
+        },
+    });
+    await store.start();
+    assert.equal(view.calendarVisible, false);
+    assert.equal(root.querySelector(".ct-calendar").hidden, true);
+
+    assert.equal(store.applySyncedCalendarSettings({
+        calendar: {enabled: true, visible: true, lastMode: "activity", week: false},
+        diary: {notebookId: "daily"},
+    }), true);
+    await new Promise(setImmediate);
+    assert.equal(view.calendarVisible, true);
+    assert.equal(root.querySelector(".ct-calendar").hidden, false);
+    assert.equal(view.calendarPrototype.mode, "activity");
+    assert.equal(view.calendarPrototype.week, false);
+});
+
 test("tree row click suppresses stale hover until the pointer moves", async t => {
     const parent = doc("parent", "/parent.sy", "Parent", 1);
     const {store, root} = mount(t, {"/": [parent], "/parent.sy": []});

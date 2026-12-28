@@ -881,3 +881,29 @@ test("refreshing a removed focus root exits focus when selection falls back to i
     assert.ok(changes.some(change => change.selection && change.treeFocus));
     store.dispose();
 });
+
+test("synced calendar and diary settings apply as one shared configuration", () => {
+    const store = new CardTreeStore({}, {}, () => {}, content => ({excerpt: content}));
+    const changes = [];
+    store.subscribe(change => changes.push(change));
+
+    assert.equal(store.applySyncedCalendarSettings({
+        calendar: {enabled: true, visible: true, lastMode: "activity", week: false},
+        diary: {notebookId: "daily"},
+    }), true);
+    assert.deepEqual(store.calendar, {enabled: true, visible: true, lastMode: "activity", week: false});
+    assert.deepEqual(store.diary, {notebookId: "daily"});
+    assert.deepEqual(changes.at(-1), {
+        calendarSync: true,
+        calendarVisibility: true,
+        treeSections: true,
+        calendarMode: true,
+        calendarView: true,
+        diarySettings: true,
+    });
+    assert.equal(store.applySyncedCalendarSettings({
+        calendar: {enabled: true, visible: true, lastMode: "activity", week: false},
+        diary: {notebookId: "daily"},
+    }), false);
+    store.dispose();
+});
