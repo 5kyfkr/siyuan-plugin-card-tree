@@ -203,6 +203,21 @@ export class KernelAPI {
         }));
     }
 
+    async sqlQuery(stmt, signal) {
+        const rows = await this.post("/api/query/sql", {stmt}, signal);
+        return Array.isArray(rows) ? rows : [];
+    }
+
+    async createDailyNote(notebook, date, app = "", signal) {
+        const body = {notebook, date};
+        if (app) body.app = app;
+        return this.post("/api/filetree/createDailyNote", body, signal);
+    }
+
+    async dailyNoteInfo(notebook, date, signal) {
+        return this.post("/api/filetree/getDailyNoteInfo", {notebook, date}, signal);
+    }
+
     async blockFold(id, signal) {
         return this.post("/api/block/checkBlockFold", {id}, signal);
     }

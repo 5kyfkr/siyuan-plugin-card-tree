@@ -79,6 +79,184 @@
 .ct-tree-section-toggle::after { content: ""; margin-inline-start: auto; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .18s ease; }
 .ct-tree-section-toggle[aria-expanded="true"]::after { position: relative; top: -1px; }
 .ct-tree-section-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
+/* BEGIN preview/calendar.css */
+.ct-calendar-dock {
+    flex: none;
+    border-bottom: 1px solid var(--line);
+    background: var(--ct-sidebar);
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 45%, transparent);
+}
+.ct-calendar {
+    --day-size: 24px;
+    --day-height: 26px;
+    --nav-width: 24px;
+    container-type: inline-size;
+    color: var(--ct-muted) !important;
+    user-select: none;
+}
+.ct-calendar .ct-tree-heading { display: flex; align-items: center; gap: 0; min-height: var(--ct-tree-row-height); }
+.ct-calendar :where(.ct-calendar-month-label, .ct-calendar-nav button, .ct-calendar-day) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.ct-calendar .ct-calendar-month-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: var(--ct-tree-row-height);
+    height: auto;
+    padding-inline: 0 4px;
+    color: var(--ct-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    white-space: nowrap;
+}
+.ct-calendar-month-label > span:last-child { display: block; line-height: 20px; }
+.ct-calendar .ct-calendar-mode-toggle {
+    flex: 0 0 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    color: var(--ct-muted) !important;
+    background: transparent;
+    cursor: pointer;
+}
+.ct-calendar .ct-calendar-mode-toggle svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+    fill: currentColor !important;
+    stroke: none !important;
+    stroke-width: 0 !important;
+}
+.ct-calendar .ct-calendar-nav { display: flex; align-items: center; margin-inline-start: auto; }
+.ct-calendar .ct-calendar-nav button { width: var(--nav-width); height: 28px; color: var(--ct-muted); }
+.ct-calendar .ct-calendar-nav .ct-calendar-today { width: 32px; font-size: 12px; }
+.ct-calendar-prev::before, .ct-calendar-next::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(135deg);
+}
+.ct-calendar-next::before { transform: rotate(-45deg); }
+.ct-calendar-content { padding: 0 4px 5px; font-size: 13px; }
+.ct-calendar-weekdays, .ct-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ct-calendar-weekdays { color: var(--ct-muted); font-size: 11px; line-height: 22px; text-align: center; }
+.ct-calendar .ct-calendar-day {
+    min-width: 0;
+    height: var(--day-height);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.ct-calendar-day span {
+    display: grid;
+    place-items: center;
+    position: relative;
+    width: var(--day-size);
+    height: var(--day-size);
+    padding-bottom: 2px;
+    border-radius: 50%;
+}
+.ct-calendar-day:nth-child(7n) span, .ct-calendar-day:nth-child(7n-1) span { color: var(--ct-muted); }
+.ct-calendar .ct-calendar-day--outside span { color: color-mix(in srgb, var(--ct-muted) 51%, transparent); }
+.ct-calendar-day--existing span::after {
+    content: "";
+    position: absolute;
+    bottom: 2px;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: .76;
+}
+.ct-calendar[data-mode="activity"] .ct-calendar-day--activity span::after {
+    content: "";
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    bottom: 2px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: .9;
+}
+.ct-calendar .ct-calendar-day--today span { box-shadow: inset 0 0 0 1.5px var(--ct-accent); color: var(--ct-accent); font-weight: 600; }
+@media (hover: hover) {
+    .ct-calendar .ct-calendar-nav button:hover, .ct-calendar .ct-calendar-month-label:hover,
+    .ct-calendar .ct-calendar-month-label:hover svg { color: var(--ct-accent); }
+    .ct-calendar .ct-calendar-nav button:hover, .ct-calendar-day:hover span { background: var(--ct-hover); }
+    .ct-calendar .ct-calendar-mode-toggle:hover { color: var(--ct-accent) !important; background: var(--ct-hover); }
+}
+.ct-calendar .ct-calendar-day--selected span {
+    background: var(--ct-accent);
+    color: var(--b3-theme-on-primary, var(--ct-surface));
+    font-weight: 600;
+}
+@container (max-width: 203px) {
+    .ct-calendar .ct-calendar-month-label { padding-inline: 2px 4px; font-size: 12px; }
+    .ct-calendar .ct-tree-heading { --nav-width: 21px; }
+    .ct-calendar-content { --day-size: 22px; font-size: 12px; padding-inline: 0; }
+    .ct-calendar .ct-calendar-mode-toggle { flex-basis: 24px; width: 24px; min-width: 24px; height: 24px; }
+}
+@container (min-width: 300px) {
+    .ct-calendar .ct-tree-heading { --nav-width: 32px; }
+    .ct-calendar-content { --day-height: 34px; --day-size: 30px; font-size: 14px; }
+    .ct-calendar-day--existing span::after { bottom: 4px; }
+}
+/* END preview/calendar.css */
+.ct-calendar-results {
+    margin: 3px 4px 7px;
+    padding: 8px 0 2px;
+    border-top: 1px solid color-mix(in srgb, var(--ct-border) 78%, transparent);
+    color: var(--ct-text);
+    user-select: text;
+}
+.ct-calendar-results-heading {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    min-height: 22px;
+    margin-bottom: 5px;
+    padding-inline: 2px;
+    font-size: 11px;
+}
+.ct-calendar-results-title { color: var(--ct-text); font-weight: 600; font-variant-numeric: tabular-nums; }
+.ct-calendar-results-count { color: var(--ct-muted); }
+.ct-calendar-results-grid { display: grid; grid-template-columns: minmax(0, 1fr); gap: 7px; }
+.ct-calendar-results-empty { margin: 0; padding: 6px 2px 8px; color: var(--ct-muted); font-size: 12px; }
+.ct-calendar-results .ct-card {
+    max-height: 168px;
+    border-color: color-mix(in srgb, var(--ct-border) 74%, transparent);
+    box-shadow: 0 1px 2px #121e290a;
+}
+.ct-calendar-results .ct-card-main { padding: 10px 11px 4px; }
+.ct-calendar-results .ct-card-title { margin-bottom: 3px; font-size: calc(var(--ct-font-size) + 1px); line-height: 1.35; }
+.ct-calendar-results .ct-card-excerpt { font-size: 12px; line-height: 1.55; -webkit-line-clamp: 2; }
+.ct-calendar-results .ct-card-cover { display: none; }
+.ct-calendar-results .ct-card-footer { min-height: 26px; padding: 1px 4px 2px 10px; }
+.ct-calendar-results .ct-card-date { font-size: 11px; }
+.ct-tree-focus-bar { display: flex; align-items: center; gap: 6px; min-height: 34px; margin: 0 6px 5px; padding: 3px 5px 3px 9px; border-radius: 6px; color: var(--ct-accent); background: var(--ct-selected); }
+.ct-tree-focus-bar[hidden] { display: none; }
+.ct-tree-focus-label { flex: 1 1 auto; min-width: 0; overflow: hidden; color: var(--ct-muted); font-size: var(--ct-font-small); text-overflow: ellipsis; white-space: nowrap; }
+.ct-tree-focus-exit { min-height: 26px; padding: 3px 7px; color: var(--ct-accent); font-size: var(--ct-font-small); white-space: nowrap; }
+.ct-tree-focus-exit:hover { color: var(--ct-accent); background: color-mix(in srgb, var(--ct-accent) 12%, transparent); }
 
 .ct-recent-row { width: 100%; --ct-depth: 0; }
 .ct-recent-open { display: flex; flex: 1 1 auto; align-items: center; gap: 6px; align-self: stretch; min-width: 0; padding: 0; border: 0; color: inherit; background: transparent; text-align: left; font: inherit; line-height: 20px; }
@@ -598,6 +776,17 @@
     padding: 0;
 }
 .ct-workspace.ct-arke .ct-arke-mast-toggle svg { width: 19px; height: 19px; }
+.ct-workspace.ct-arke .ct-arke-mast > .ct-calendar-toggle {
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    min-height: 28px;
+    margin-inline-start: auto;
+    padding: 0;
+    border-radius: 6px;
+}
+.ct-workspace.ct-arke .ct-arke-mast > .ct-calendar-toggle + .ct-arke-mast-toggle { margin-inline-start: 0; }
+.ct-workspace.ct-arke .ct-arke-mast > .ct-calendar-toggle svg { width: 18px; height: 18px; }
 .ct-workspace.ct-arke .ct-sidebar-scroll { padding: 0 4px 12px; scroll-padding-top: 4px; }
 .ct-workspace.ct-arke .ct-tree-pane .ct-scrollbar { right: 0; width: 8px; }
 .ct-workspace.ct-arke .ct-tree-section { padding: 0; border: 0; margin-bottom: 4px; }

@@ -741,3 +741,143 @@ test("minimum card entry depth defaults to one, validates persisted values and s
         assert.equal(saved.at(-1).minCardEntryDepth, depth);
     }
 });
+
+test("focused document trees retain descendant navigation and restore the original expansion state", async () => {
+    const store = new CardTreeStore(tabFollowAPI(), {expanded: ["box:/", "box:/b.sy"]});
+    await store.start();
+    const originalExpanded = store.settings().expanded;
+    const parent = store.documents.get("box:/a.sy");
+    const child = store.documents.get("box:/a/a1.sy") || (await store.loadBranch("box", parent.path))[0];
+
+    assert.equal(await store.focusDocumentTree(parent), true);
+    assert.equal(store.treeFocusRoot.id, "a");
+    assert.equal(store.selection.id, "a");
+    assert.deepEqual(store.cards.map(doc => doc.id), ["a1", "a2"]);
+    assert.ok(store.expanded.has("box:/a.sy"));
+    assert.deepEqual(store.settings().expanded, originalExpanded);
+
+    await store.select(store.documentSelection(child));
+    assert.equal(store.treeFocusRoot.id, "a");
+    assert.equal(store.selection.id, "a1");
+    assert.deepEqual(store.cards.map(doc => doc.id), ["leaf"]);
+
+    assert.equal(store.exitTreeFocus(), true);
+    assert.equal(store.treeFocusRoot, null);
+    assert.deepEqual([...store.expanded], originalExpanded);
+    assert.equal(store.exitTreeFocus(), false);
+    store.dispose();
+});
+
+test("exiting focus while nested previews load prevents a late tree or card switch", async () => {
+    const api = tabFollowAPI();
+    const store = new CardTreeStore(api);
+    await store.start();
+    await store.focusDocumentTree(store.documents.get("box:/a.sy"));
+    const selected = store.selection;
+    const cards = store.cards;
+    const preview = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    api.preview = () => {
+        started.resolve();
+        return preview.promise;
+    };
+    const changes = [];
+    store.subscribe(change => changes.push(change));
+    const pending = store.focusDocumentTree(store.documents.get("box:/a/a1.sy"));
+    await started.promise;
+    assert.equal(store.settings().treeFocusRoot.id, "a");
+    store.exitTreeFocus();
+    preview.resolve({content: ""});
+    assert.equal(await pending, false);
+    assert.equal(store.settings().treeFocusRoot, null);
+    assert.strictEqual(store.selection, selected);
+    assert.strictEqual(store.cards, cards);
+    assert.deepEqual(changes, [{treeFocus: true}]);
+    store.dispose();
+});
+
+test("a pending refresh cannot restore focus after the user exits", async () => {
+    const api = tabFollowAPI();
+    const store = new CardTreeStore(api);
+    await store.start();
+    await store.focusDocumentTree(store.documents.get("box:/a.sy"), {selectDocument: false});
+    const info = Promise.withResolvers();
+    const started = Promise.withResolvers();
+    api.blockInfo = () => {
+        started.resolve();
+        return info.promise;
+    };
+    const refreshing = store.refresh();
+    await started.promise;
+    store.exitTreeFocus();
+    info.resolve({box: "box", path: "/a.sy"});
+    await refreshing;
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(store.settings().treeFocusRoot, null);
+    store.dispose();
+});
+
+test("focused tree roots persist in plugin settings and restore without changing Dock card context", async () => {
+    const saved = [];
+    const store = new CardTreeStore(tabFollowAPI(), {expanded: ["box:/"]}, settings => saved.push(settings));
+    await store.start();
+    const selection = store.selection;
+    const parent = store.documents.get("box:/a.sy");
+
+    assert.equal(await store.focusDocumentTree(parent, {selectDocument: false}), true);
+    assert.deepEqual(saved.at(-1).treeFocusRoot, {id: "a", notebookId: "box", path: "/a.sy"});
+    assert.strictEqual(store.selection, selection);
+    await store.refresh();
+    assert.equal(store.treeFocusRoot.id, "a", "a routine refresh should retain the focused root");
+    assert.strictEqual(store.selection.id, "");
+
+    const restored = new CardTreeStore(tabFollowAPI(), saved.at(-1));
+    await restored.start();
+    assert.equal(restored.treeFocusRoot.id, "a");
+    assert.equal(restored.selection.path, "/");
+    assert.deepEqual(restored.settings().expanded, ["box:/"]);
+    restored.exitTreeFocus();
+    assert.equal(restored.settings().treeFocusRoot, null);
+    assert.deepEqual(restored.settings().expanded, ["box:/"]);
+    store.dispose();
+    restored.dispose();
+});
+
+test("navigating outside a focused document subtree exits focus and redraws the selection", async () => {
+    const store = new CardTreeStore(tabFollowAPI(), {expanded: ["box:/"]});
+    const changes = [];
+    store.subscribe(change => changes.push(change));
+    await store.start();
+    await store.focusDocumentTree(store.documents.get("box:/a.sy"));
+    const sibling = store.documents.get("box:/b.sy");
+
+    await store.select(store.documentSelection(sibling));
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(store.selection.id, "b");
+    assert.ok(changes.some(change => change.selection && change.treeFocus));
+    assert.deepEqual(store.settings().expanded, ["box:/"]);
+    store.dispose();
+});
+
+test("refreshing a removed focus root exits focus when selection falls back to its notebook", async () => {
+    const api = tabFollowAPI();
+    const children = api.children.bind(api);
+    let removed = false;
+    api.children = async (notebookId, path, ...rest) => {
+        const docs = await children(notebookId, path, ...rest);
+        return removed && path === "/" ? docs.filter(doc => doc.id !== "a") : docs;
+    };
+    api.blockInfo = async () => null;
+    const store = new CardTreeStore(api, {expanded: ["box:/"]});
+    const changes = [];
+    store.subscribe(change => changes.push(change));
+    await store.start();
+    await store.focusDocumentTree(store.documents.get("box:/a.sy"));
+
+    removed = true;
+    await store.refresh();
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(store.selection.path, "/");
+    assert.ok(changes.some(change => change.selection && change.treeFocus));
+    store.dispose();
+});

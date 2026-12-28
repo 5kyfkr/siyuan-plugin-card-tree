@@ -3,6 +3,7 @@ import assert from "node:assert/strict";
 import {JSDOM} from "jsdom";
 import {CardTreeStore} from "../src/store.js";
 import {CardTreeView} from "../src/view.js";
+import {PLUGIN_ICON} from "../src/plugin-icon.js";
 
 function mount(t, branches, host = "tab", settings = {}, actions = {open() {}}, intersectionObserver) {
     const dom = new JSDOM("<!doctype html><div id='app'></div>", {pretendToBeVisual: true});
@@ -367,6 +368,82 @@ test("recent documents open the shared context menu with their current notebook 
     row.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape", bubbles: true}));
     await new Promise(setImmediate);
     assert.equal(menu.hidden, true);
+});
+
+test("the sidebar calendar defaults to a week, switches to month, and today selects without opening", async t => {
+    const opened = [];
+    const created = [];
+    const today = new Date();
+    const pad = value => String(value).padStart(2, "0");
+    const todayKey = `${today.getFullYear()}-${pad(today.getMonth() + 1)}-${pad(today.getDate())}`;
+    const diary = {id: "diary", notebookId: "box", path: "", title: "今天的日记", subFileCount: 0};
+    const {store, root, view} = mount(t, {}, "tab", {calendar: {visible: true, week: true, lastMode: "diary"}}, {
+        open() {},
+        calendarPrototype: {
+            notebook: "box",
+            mode: "diary",
+            week: true,
+            onLoad: async () => ({
+                existing: new Set([todayKey]),
+                documents: new Map([[todayKey, diary]]),
+                activity: new Map(),
+                activityDocuments: new Map(),
+            }),
+            onOpen: (...args) => {
+                opened.push(args);
+                return {doc: args[2]?.doc || diary, created: Boolean(args[2]?.created)};
+            },
+            onCreate: (...args) => {
+                created.push(args);
+                return {id: "created", notebookId: "box", path: "", title: "新日记", subFileCount: 0};
+            },
+        },
+    });
+    await store.start();
+    await new Promise(setImmediate);
+    const calendar = root.querySelector(".ct-calendar");
+    const grid = calendar.querySelector(".ct-calendar-grid");
+    const monthToggle = calendar.querySelector(".ct-calendar-month-label");
+    assert.equal(root.querySelector(".ct-tree-scroll").firstElementChild, calendar);
+    assert.equal(calendar.hidden, false);
+    const dayCount = () => grid.querySelectorAll(".ct-calendar-day").length;
+    assert.equal(dayCount(), 7);
+    assert.equal(calendar.querySelector('[aria-label="下周"]')?.title, "下周");
+
+    monthToggle.click();
+    assert.ok([28, 35, 42].includes(dayCount()));
+    assert.equal(calendar.querySelector('[aria-label="下个月"]')?.title, "下个月");
+    monthToggle.click();
+    assert.equal(dayCount(), 7);
+
+    const expectedNext = new Date(today.getFullYear(), today.getMonth(), today.getDate() + 7);
+    calendar.querySelector(".ct-calendar-next").click();
+    assert.equal(view.calendarPrototype.cursor.toDateString(), expectedNext.toDateString());
+
+    view.calendarPrototype.cursor = new Date(2020, 0, 1);
+    view.calendarPrototype.render();
+    const openedBeforeToday = opened.length;
+    const createdBeforeToday = created.length;
+    calendar.querySelector(".ct-calendar-today").click();
+    await new Promise(setImmediate);
+    assert.equal(view.calendarPrototype.cursor.toDateString(), today.toDateString());
+    assert.equal(view.calendarPrototype.selected.toDateString(), today.toDateString());
+    assert.equal(opened.length, openedBeforeToday);
+    assert.equal(created.length, createdBeforeToday);
+
+    grid.querySelector(`[data-date="${todayKey}"]`).click();
+    await new Promise(setImmediate);
+    assert.equal(opened.at(-1)[0], todayKey);
+    assert.equal(opened.at(-1)[2].created, false);
+    assert.equal(created.length, 0);
+
+    const missingDay = grid.querySelector(".ct-calendar-day:not(.ct-calendar-day--existing):not(.ct-calendar-day--outside)");
+    const missingDate = missingDay.dataset.date;
+    missingDay.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(created[0], [missingDate, "box"]);
+    assert.equal(opened.at(-1)[0], missingDate);
+    assert.equal(opened.at(-1)[2].created, true);
 });
 
 test("tree row click suppresses stale hover until the pointer moves", async t => {
@@ -1008,7 +1085,7 @@ test("desktop card menus promote commands once, preserving native callbacks and 
     assert.deepEqual(store.bookmarkGroup("g").docs, ["item"]);
 });
 
-test("notebook root and cover have different native targets, blocks and empty space stay local", async t => {
+test("notebook root keeps its notebook menu and empty space stays local", async t => {
     const {view, store, root} = mount(t, {"/": []});
     await store.start();
     const {list, requests, tick} = installTreeMenu(view);
@@ -1017,18 +1094,32 @@ test("notebook root and cover have different native targets, blocks and empty sp
     await tick();
     assert.deepEqual(requests[0].position, {x: 12, y: 42});
     assert.equal(requests[0].doc.id, "");
-    assert.ok(list.querySelector('[data-id="card-tree-create-folder"]'));
+    assert.equal(list.querySelector('[data-id="card-tree-create-folder"]'), null);
     assert.ok(list.querySelector(':scope > [data-id="delete"]'));
     assert.equal(list.querySelector('[data-id="card-tree-delete"]'), null);
-    list.querySelector('[data-id="card-tree-notebook-document-menu"]').click();
-    await tick();
-    assert.equal(requests[1].doc.id, "box");
-    assert.equal(list.querySelector(".ct-native-command"), null);
+    assert.equal(list.querySelector('[data-id="card-tree-notebook-document-menu"]'), null);
     view.showContextMenu({id: "b", notebookId: "box", bookmarkReference: "g", bookmarkBlock: true}, rightClick());
     assert.ok(view.contextMenu.querySelector('[data-menu-action="bookmark-remove"]'));
     view.showContextMenu(store.selection, rightClick(), null, true);
-    assert.ok(view.contextMenu.querySelector('[data-menu-action="create-folder"]'));
-    assert.equal(requests.length, 2);
+    assert.equal(view.contextMenu.querySelector('[data-menu-action="create-folder"]'), null);
+    assert.equal(requests.length, 1);
+});
+
+test("index rebuild is available from the toolbar menu and absent from document menus", async t => {
+    let rebuilds = 0;
+    const {store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]}, "dock", {}, {
+        open() {}, rebuildIndex() { rebuilds++; },
+    });
+    await store.start();
+    root.querySelector(".ct-notebook-tree .ct-tree-row").dispatchEvent(
+        new window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}),
+    );
+    assert.equal(root.querySelector('[data-menu-action="rebuild-index"]'), null);
+    root.querySelector(".ct-more-toggle").click();
+    const rebuild = root.querySelector(".ct-rebuild-index");
+    assert.equal(rebuild.hidden, false);
+    rebuild.click();
+    assert.equal(rebuilds, 1);
 });
 
 test("notebook root click opens cards, while its document is available from the menu and top bar", async t => {
@@ -1690,12 +1781,15 @@ test("a desktop tab closes the tree on entering narrow mode and restores its wid
     const resize = width => view.layoutObserver.callback([{contentRect: {width}}]);
     const toggle = root.querySelector(".ct-tree-toggle");
     const tree = root.querySelector(".ct-tree-pane");
+    assert.equal(toggle.querySelector("use")?.getAttribute("href"), "#" + PLUGIN_ICON);
+    assert.equal(root.querySelector(".ct-arke-mast > svg use")?.getAttribute("href"), "#" + PLUGIN_ICON);
 
     resize(561);
     assert.equal(tree.hidden, false);
     resize(560);
     assert.equal(tree.hidden, true);
     assert.equal(toggle.getAttribute("aria-expanded"), "false");
+    assert.equal(toggle.querySelector("use")?.getAttribute("href"), "#" + PLUGIN_ICON);
     toggle.click();
     resize(500);
     assert.equal(tree.hidden, false);
@@ -1763,7 +1857,7 @@ test("a desktop tab restores the view chosen for each width", async t => {
     assert.equal(store.settings().narrowCardLayout, "masonry");
 });
 
-test("only notebook roots offer folder documents and ordinary documents still accept children", async t => {
+test("notebook roots and ordinary documents support creating documents", async t => {
     const parent = doc("p", "/p.sy", "父文档", 1);
     const branches = {"/": [parent], [parent.path]: [doc("old", "/p/old.sy", "原有子文档")]};
     const opened = [];
@@ -1780,8 +1874,6 @@ test("only notebook roots offer folder documents and ordinary documents still ac
         branches[destination].push(doc(id, `${parentId ? "/p" : ""}/${id}.sy`, path.split("/").at(-1)));
         return id;
     };
-    const marked = [];
-    store.api.markFolder = async id => marked.push(id);
     await store.start();
 
     const confirmTitle = async title => {
@@ -1790,34 +1882,22 @@ test("only notebook roots offer folder documents and ordinary documents still ac
         await new Promise(setImmediate);
     };
     const more = root.querySelector(".ct-more-toggle");
-    const createFolder = root.querySelector(".ct-create-folder");
     more.click();
-    assert.equal(createFolder.hidden, false);
+    assert.equal(root.querySelector(".ct-create-folder"), null);
     root.querySelector('[data-doc-id="p"] .ct-card-menu').click();
     assert.equal(root.querySelector('[data-menu-action="create-child"]').textContent, "新建子文档");
     assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
     root.querySelector(".ct-tree-toggle").click();
     root.querySelector('[data-tree-key="box:/"] .ct-tree-menu').click();
-    root.querySelector('[data-menu-action="create-folder"]').click();
-    await confirmTitle("空目录");
-    assert.deepEqual(marked, ["created-0"]);
-    assert.deepEqual(opened, []);
-    const folder = root.querySelector('[data-doc-id="created-0"]');
-    folder.querySelector(".ct-card-menu").click();
     assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
-    root.querySelector('[data-menu-action="open-folder-doc"]').click();
+    assert.equal(root.querySelector('[data-menu-action="create-child"]').textContent, "新建文档");
+    root.querySelector('[data-menu-action="create-child"]').click();
+    await confirmTitle("新文档");
     assert.deepEqual(opened, [["created-0", true]]);
-    folder.querySelector(".ct-card-main").click();
-    await new Promise(setImmediate);
-    assert.equal(store.selection.id, "created-0");
-    assert.equal(root.querySelectorAll(".ct-card").length, 0);
-    assert.equal(createFolder.hidden, true);
 
     await store.select(store.documentSelection(parent));
     more.click();
-    assert.equal(createFolder.hidden, true);
-    createFolder.click();
-    assert.equal(root.querySelector(".ct-create-dialog").hidden, true);
+    assert.equal(root.querySelector(".ct-create-folder"), null);
     more.click();
     const create = root.querySelector(".ct-create-document");
     assert.equal(create.querySelector("span").textContent, "新建子文档");
@@ -1825,7 +1905,7 @@ test("only notebook roots offer folder documents and ordinary documents still ac
     create.click();
     await confirmTitle("新/文档");
     assert.deepEqual(created, [
-        {box: "box", path: "/空目录", markdown: "", parentId: ""},
+        {box: "box", path: "/新文档", markdown: "", parentId: ""},
         {box: "box", path: "/父文档/新／文档", markdown: "", parentId: "p"},
     ]);
     assert.equal(root.querySelector('[data-doc-id="created-1"] .ct-card-title').textContent, "新／文档");
@@ -1920,7 +2000,7 @@ test("empty card space shows the current notebook, child document or bookmark gr
     const actions = () => [...menu.querySelectorAll("[data-menu-action]")].map(item => item.dataset.menuAction);
     const empty = root.querySelector(".ct-card-scroll");
     context(empty);
-    assert.deepEqual(actions(), ["create-child", "create-folder"]);
+    assert.deepEqual(actions(), ["create-child"]);
     context(root.querySelector(".ct-card"));
     assert.ok(actions().includes("delete"));
     await store.select(store.documentSelection(parent));
@@ -1983,7 +2063,7 @@ test("bookmark folders reuse card navigation and resolve moved documents by ID",
     const top = store.bookmarkGroups[0];
     assert.equal(root.dataset.layout, "list");
     assert.equal(root.dataset.grouping, "day");
-    assert.equal(root.querySelector(".ct-create-folder").hidden, true);
+    assert.equal(root.querySelector(".ct-create-folder"), null);
     root.querySelector(".ct-up").click();
     assert.equal(root.dataset.layout, "list");
     assert.equal(root.dataset.grouping, "day");
@@ -2429,6 +2509,147 @@ test("card navigation preserves collapsed branches and sidebar scroll by default
     await store.up();
     assert.equal(store.expanded.size, 0);
     assert.equal(sidebar.scrollTop, 80);
+});
+
+test("tab and Dock document trees can focus a subtree and return to the original tree", async t => {
+    for (const host of ["tab", "dock"]) {
+        await t.test(host, async t => {
+            const parent = doc("p", "/p.sy", "Parent", 1);
+            const child = doc("c", "/p/c.sy", "Child", 1);
+            const grandchild = doc("g", "/p/c/g.sy", "Grandchild");
+            const sibling = doc("s", "/s.sy", "Sibling");
+            const {store, view, root} = mount(t, {
+                "/": [parent, sibling], [parent.path]: [child], [child.path]: [grandchild],
+            }, host, {expanded: ["box:/"]});
+            await store.start();
+
+            if (host === "dock") {
+                view.layoutObserver.callback([{contentRect: {width: 500}}]);
+                view.setTreeVisible(true);
+            }
+
+            const sidebar = root.querySelector(".ct-sidebar-scroll");
+            sidebar.scrollTop = 42;
+            root.querySelector('[data-tree-key="box:/p.sy"]').dispatchEvent(
+                new window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}),
+            );
+            const focusAction = root.querySelector('[data-menu-action="focus-tree"]');
+            assert.ok(focusAction, "document tree menu should expose focus");
+            const menuOrder = [...root.querySelectorAll(".ct-context-menu [data-menu-action]")].map(item => item.dataset.menuAction);
+            assert.ok(menuOrder.indexOf("focus-tree") > menuOrder.indexOf("create-child"));
+            assert.equal(menuOrder.indexOf("focus-tree"), menuOrder.indexOf("create-child") + 1);
+            const originalSelection = store.selection;
+            const originalCardIds = store.cards.map(item => item.id);
+            const originalCard = view.grid.querySelector(".ct-card");
+            const animations = [];
+            view.animateNavigation = pane => animations.push(pane);
+            focusAction.click();
+            await new Promise(setImmediate);
+
+            assert.equal(animations.length, 0, "focus should not play the page transition");
+            assert.equal(store.treeFocusRoot.id, "p");
+            assert.equal(root.querySelector(".ct-tree-focus-bar").hidden, false);
+            assert.equal(root.querySelector(".ct-tree-focus-label").textContent, "聚焦：Parent");
+            assert.ok(root.querySelector('[data-tree-key="box:/p.sy"]'));
+            assert.equal(root.querySelector('[data-tree-key="box:/s.sy"]'), null);
+            if (host === "dock") {
+                assert.strictEqual(store.selection, originalSelection);
+                assert.deepEqual(store.cards.map(item => item.id), originalCardIds);
+                assert.strictEqual(view.grid.querySelector(".ct-card"), originalCard);
+                assert.equal(view.treeVisible, true, "Dock focus should leave the tree page open");
+            } else {
+                assert.equal(store.selection.id, "p");
+                assert.deepEqual([...root.querySelectorAll(".ct-card")].map(card => card.dataset.docId), ["c"]);
+            }
+            assert.equal(sidebar.scrollTop, 0);
+
+            await view.selectDoc(child);
+            assert.equal(animations.length, 1, "ordinary navigation should still animate");
+            sidebar.scrollTop = 19;
+            assert.equal(store.treeFocusRoot.id, "p");
+            assert.equal(sidebar.scrollTop, 19, "descendant navigation should keep the focused tree scroll");
+
+            await view.selectDoc(sibling);
+            assert.equal(store.treeFocusRoot, null);
+            assert.equal(root.querySelector(".ct-tree-focus-bar").hidden, true);
+            assert.ok(root.querySelector('[data-tree-key="box:/s.sy"]'));
+            assert.equal(sidebar.scrollTop, 42);
+
+            await store.focusDocumentTree(parent);
+            root.querySelector(".ct-tree-focus-exit").click();
+            assert.equal(store.treeFocusRoot, null);
+            assert.equal(root.querySelector(".ct-tree-focus-bar").hidden, true);
+            assert.equal(sidebar.scrollTop, 42);
+        });
+    }
+});
+
+test("nested focus replaces the notebook list once per action and leaves other sections mounted", async t => {
+    const parent = doc("p", "/p.sy", "Parent", 1);
+    const child = doc("c", "/p/c.sy", "Child", 1);
+    const leaf = doc("l", "/p/c/l.sy", "Leaf");
+    const {view, root, store} = mount(t, {"/": [parent], [parent.path]: [child], [child.path]: [leaf]}, "tab", {
+        bookmarkGroups: [{id: "g", name: "Group", docs: []}],
+        treeSections: {bookmarks: true, pinned: true}, pinnedLayout: "tree",
+    });
+    store.api.pinnedDocs = async () => [parent];
+    await store.start();
+    view.updateLayout(480);
+    view.setTreeVisible(true);
+    const sidebar = root.querySelector(".ct-sidebar-scroll");
+    const pin = view.pinnedTree.querySelector("[data-branch-key]");
+    const bookmark = view.bookmarkTree.firstElementChild;
+    Object.defineProperty(sidebar, "clientHeight", {value: 300});
+    Object.defineProperty(view.treeFocusBar, "offsetTop", {value: 100});
+    Object.defineProperty(view.tree, "offsetTop", {value: 140});
+    sidebar.scrollTop = 42;
+    const mutations = [];
+    const observer = new window.MutationObserver(records => mutations.push(...records));
+    observer.observe(sidebar, {childList: true});
+    observer.observe(view.tree, {childList: true});
+
+    await store.focusDocumentTree(parent);
+    assert.equal(view.treeVisible, true, "a narrow tab should stay on the tree");
+    assert.equal(sidebar.scrollTop, 42, "keep the scroll position when the focused branch fits");
+    assert.equal(pin.getAttribute("aria-expanded"), "true");
+    assert.equal(pin.getAttribute("aria-selected"), "true");
+    sidebar.scrollTop = 180;
+    await store.focusDocumentTree(child);
+    assert.equal(sidebar.scrollTop, 100, "bring an offscreen focus bar back into view");
+    assert.equal(pin.getAttribute("aria-selected"), "false");
+    assert.equal(view.pinnedTree.querySelector('[aria-selected="true"]').dataset.branchKey, "box:/p/c.sy");
+    const card = view.grid.querySelector(".ct-card");
+    assert.equal(card.dataset.docId, "l");
+    store.exitTreeFocus();
+    mutations.push(...observer.takeRecords());
+    observer.disconnect();
+
+    assert.equal(sidebar.scrollTop, 42);
+    assert.equal(pin.getAttribute("aria-expanded"), "false");
+    assert.equal(pin.nextElementSibling, null);
+    assert.strictEqual(view.pinnedTree.querySelector("[data-branch-key]"), pin);
+    assert.strictEqual(view.bookmarkTree.firstElementChild, bookmark);
+    assert.strictEqual(view.grid.querySelector(".ct-card"), card);
+    assert.equal(mutations.length, 3);
+    for (const mutation of mutations) {
+        assert.strictEqual(mutation.target, view.tree);
+        assert.equal(mutation.addedNodes.length, 1);
+        assert.equal(mutation.removedNodes.length, 1);
+    }
+});
+
+test("focusing the current card path preserves its filter and cards", async t => {
+    const parent = doc("p", "/p.sy", "Parent", 1);
+    const child = doc("c", "/p/c.sy", "Child");
+    const {view, store} = mount(t, {"/": [parent], [parent.path]: [child]});
+    await store.start();
+    await view.selectDoc(parent);
+    view.search.value = "Child";
+    view.updateFilter();
+    const card = view.grid.querySelector(".ct-card");
+    await store.focusDocumentTree(parent);
+    assert.equal(view.query, "Child");
+    assert.strictEqual(view.grid.querySelector(".ct-card"), card);
 });
 
 test("opt-in deep navigation reveals the selected ancestor chain and breadcrumbs restore the parent filter", async t => {

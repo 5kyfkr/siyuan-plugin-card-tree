@@ -1,6 +1,9 @@
 import "../../src/index.css";
 import {CardTreeStore} from "../../src/store.js";
 import {CardTreeView} from "../../src/view.js";
+import {PLUGIN_ICON_SYMBOL} from "../../src/plugin-icon.js";
+
+document.querySelector("body > svg defs").insertAdjacentHTML("beforeend", PLUGIN_ICON_SYMBOL);
 
 function doc(id, title, path, subFileCount = 0, content = "", icon = "") {
     return {id, title, path, subFileCount, notebookId: "knowledge", mtime: Date.UTC(2026, 10, 12, 6, 35) / 1000, content, ...(icon ? {icon} : {})};
@@ -41,6 +44,32 @@ const pinned = [
     doc("pin-reading", "阅读清单", "/reading-list.sy", 0, "", "1f4da"),
     doc("pin-quick", "快速笔记", "/quick-note.sy", 0, "", "1f4c4"),
 ];
+const previewToday = new Date();
+function previewDateKey(date) {
+    return `${date.getFullYear()}-${String(date.getMonth() + 1).padStart(2, "0")}-${String(date.getDate()).padStart(2, "0")}`;
+}
+function previewDateOffset(days) {
+    return new Date(previewToday.getFullYear(), previewToday.getMonth(), previewToday.getDate() + days, 12);
+}
+const projectCards = branches["/projects.sy"];
+const activityDocuments = new Map([
+    [previewDateKey(previewToday), projectCards],
+    [previewDateKey(previewDateOffset(-2)), [branches["/"][0], branches["/"][3]]],
+    [previewDateKey(previewDateOffset(-5)), branches["/reading.sy"].slice(0, 2)],
+    [previewDateKey(previewDateOffset(3)), branches["/reading.sy"].slice(2, 4)],
+]);
+const activity = new Map([...activityDocuments].map(([key, docs]) => [key, docs.length]));
+const diaryDocuments = new Map([
+    [previewDateKey(previewToday), {id: "diary-today", notebookId: "daily", path: "", title: "今日日记", name: "今日日记", subFileCount: 0}],
+    [previewDateKey(previewDateOffset(-1)), {id: "diary-yesterday", notebookId: "daily", path: "", title: "昨日日记", name: "昨日日记", subFileCount: 0}],
+    [previewDateKey(previewDateOffset(-4)), {id: "diary-week", notebookId: "daily", path: "", title: "本周日记", name: "本周日记", subFileCount: 0}],
+]);
+const calendarData = {
+    existing: new Set(diaryDocuments.keys()),
+    documents: diaryDocuments,
+    activity,
+    activityDocuments,
+};
 const api = {
     async notebooks() { return [{id: "knowledge", name: "个人知识库", subFileCount: 4}, {id: "daily", name: "日常记录", subFileCount: 0}]; },
     async children(notebook, path) { return notebook === "knowledge" ? branches[path] || [] : []; },
@@ -48,25 +77,45 @@ const api = {
     async pinnedDocs() { return pinned; },
 };
 
-async function mountPreview(id, parent, host, settings) {
+async function mountPreview(id, parent, host, settings, withCalendar = false) {
     const store = new CardTreeStore(api, {
         ...settings,
         selection: {notebookId: parent.notebookId, path: parent.path, id: parent.id, title: parent.title},
     });
-    new CardTreeView(document.getElementById(id), store, {open() {}, workspace() {}}, host);
+    const actions = {open() {}, workspace() {}};
+    if (withCalendar) {
+        actions.calendarPrototype = {
+            notebook: "日常记录",
+            mode: "activity",
+            week: false,
+            onLoad: async () => calendarData,
+            onActivitySelect(key, notebook, {docs = []} = {}) {
+                store.setCalendarActivity(docs.length ? docs : calendarData.activityDocuments.get(key) || [], key);
+            },
+            onCreate() {},
+            onOpen() {},
+        };
+    }
+    const view = new CardTreeView(document.getElementById(id), store, actions, host);
     for (const note of branches[parent.path]) {
         store.previews.set(store.previewKey(note), store.parse(note.content));
     }
     await store.start();
+    if (withCalendar) {
+        await view.calendarPrototype.refresh({force: true});
+        await view.calendarPrototype.select(previewToday);
+    }
 }
 
 await Promise.all([
     mountPreview("desktop-workspace", projects, "tab", {
         cardHeight: 130,
         expanded: ["knowledge:/", "knowledge:/projects.sy"],
+        calendar: {enabled: true, visible: true, lastMode: "activity", week: false},
         treeSections: {pinned: true, recent: false, bookmarks: false, notebooks: true},
+        treeSectionVisibility: {pinned: false, recent: false, bookmarks: false, notebooks: true},
         pinnedLayout: "tiles",
-    }),
+    }, true),
     mountPreview("mobile-workspace", reading, "mobile", {mobileLayout: "masonry"}),
 ]);
 document.documentElement.dataset.ready = "true";

@@ -39,6 +39,21 @@ export const TREE_SECTION_LABELS = {
     notebooks: "笔记本",
 };
 
+function normalizeCalendarSettings(value) {
+    return {
+        enabled: value?.enabled !== false,
+        visible: value?.visible === true,
+        lastMode: value?.lastMode === "activity" ? "activity" : "diary",
+        week: value?.week !== false,
+    };
+}
+
+function normalizeDiarySettings(value) {
+    return {
+        notebookId: typeof value?.notebookId === "string" ? value.notebookId : "",
+    };
+}
+
 function normalizeTreeSectionOrder(value) {
     const order = [];
     if (Array.isArray(value)) {
@@ -65,6 +80,13 @@ function ancestorPaths(path) {
 
 function normalizeBorderColor(value) {
     return typeof value === "string" && /^#[0-9a-f]{6}$/i.test(value) ? value.toLowerCase() : DEFAULT_CARD_BORDER_COLOR;
+}
+
+function normalizeTreeFocusRoot(value) {
+    if (!value || typeof value !== "object" || typeof value.id !== "string" || !value.id ||
+        typeof value.notebookId !== "string" || !value.notebookId || typeof value.path !== "string" ||
+        !value.path.startsWith("/") || value.path === "/" || !value.path.endsWith(".sy")) return null;
+    return {id: value.id, notebookId: value.notebookId, path: value.path};
 }
 
 export function normalizeCardHeight(value, fallback = DEFAULT_CARD_HEIGHT) {
@@ -144,6 +166,10 @@ export class CardTreeStore {
         this.documents = new Map();
         this.branchRequests = new Map();
         this.expanded = new Set(Array.isArray(settings.expanded) ? settings.expanded : []);
+        this.treeFocusRoot = null;
+        this.restoredTreeFocus = normalizeTreeFocusRoot(settings.treeFocusRoot);
+        this.treeFocusExpanded = null;
+        this.treeFocusGeneration = 0;
         this.followTabExpanded = new Set();
         this.treeSections = {
             pinned: settings.treeSections?.pinned === true,
@@ -153,6 +179,8 @@ export class CardTreeStore {
         };
         this.treeSectionOrder = normalizeTreeSectionOrder(settings.treeSectionOrder);
         this.treeSectionVisibility = normalizeTreeSectionVisibility(settings.treeSectionVisibility);
+        this.calendar = normalizeCalendarSettings(settings.calendar);
+        this.diary = normalizeDiarySettings(settings.diary);
         this.previews = new Map();
         this.previewRequests = new Map();
         this.previewQueue = [];
@@ -197,6 +225,8 @@ export class CardTreeStore {
         this.restored = settings.selection;
         this.started = false;
         this.disposed = false;
+        this.calendarActivity = null;
+        this.cardsBeforeCalendarActivity = null;
     }
 
     subscribe(listener) {
@@ -212,7 +242,11 @@ export class CardTreeStore {
         return {
             selection: this.selection || (!this.started ? this.restored : null) || null,
             closedNotebooksExpanded: this.closedNotebooksExpanded,
-            expanded: [...this.expanded].filter(key => !this.followTabExpanded.has(key)).slice(-300),
+            expanded: [...(this.treeFocusExpanded || this.expanded)]
+                .filter(key => !this.followTabExpanded.has(key)).slice(-300),
+            treeFocusRoot: this.treeFocusRoot
+                ? {id: this.treeFocusRoot.id, notebookId: this.treeFocusRoot.notebookId, path: this.treeFocusRoot.path}
+                : this.restoredTreeFocus ? {...this.restoredTreeFocus} : null,
             treeSections: {...this.treeSections},
             treeSectionOrder: [...this.treeSectionOrder],
             treeSectionVisibility: {...this.treeSectionVisibility},
@@ -246,6 +280,8 @@ export class CardTreeStore {
             bookmarkCardPreferences: {...this.bookmarkCardPreferences},
             collapsedCardGroups: [...this.collapsedCardGroups],
             hoverPreviewEnabled: this.hoverPreviewEnabled,
+            calendar: {...this.calendar},
+            diary: {...this.diary},
         };
     }
 
@@ -289,6 +325,7 @@ export class CardTreeStore {
                 this.loading = false;
                 this.emit();
             }
+            await this.restoreTreeFocus();
         } catch (error) {
             if (signal.aborted || this.disposed) return;
             this.error = error.message;
@@ -483,9 +520,12 @@ export class CardTreeStore {
         finally { if (this.branchRequests.get(key) === request) this.branchRequests.delete(key); }
     }
 
-    async select(selection, {refresh = false, returning = false} = {}) {
+    async select(selection, {refresh = false, returning = false, focusRoot = null, preserveTreeFocus = false} = {}) {
         if (this.disposed || !this.notebooks.some(item => item.id === selection.notebookId)) return false;
+        this.calendarActivity = null;
+        this.cardsBeforeCalendarActivity = null;
         const generation = ++this.generation;
+        const focusGeneration = this.treeFocusGeneration;
         const key = documentKey(selection.notebookId, selection.path);
         let docs = this.branches.get(key);
         let error = "";
@@ -506,10 +546,24 @@ export class CardTreeStore {
             if (generation !== this.generation || this.disposed) return false;
         }
 
+        // Commit focus and cards together, unless the user left or changed focus while previews loaded.
+        if (focusRoot && focusGeneration !== this.treeFocusGeneration) return false;
         this.pendingSelection = null;
         if (!refresh) this.activeBookmarkGroupId = null;
         let current = this.documents.get(key);
         this.selection = current ? this.documentSelection(current) : {...selection};
+        let treeFocusChanged = Boolean(focusRoot);
+        if (focusRoot) this.setTreeFocusRoot(focusRoot);
+        else if (this.treeFocusRoot && !preserveTreeFocus) {
+            if (this.selection.notebookId === this.treeFocusRoot.notebookId &&
+                this.selection.id === this.treeFocusRoot.id) {
+                this.treeFocusRoot = {...this.treeFocusRoot, path: this.selection.path, title: this.selection.title};
+            } else if (this.selection.notebookId !== this.treeFocusRoot.notebookId ||
+                !this.isPathWithin(this.selection.path, this.treeFocusRoot.path)) {
+                this.resetTreeFocus(false, false);
+                treeFocusChanged = true;
+            }
+        }
         // Breadcrumbs still need ancestor titles after a jump from a bookmark or the native tree.
         const missing = [];
         if (!refresh && !error && selection.id) {
@@ -524,7 +578,9 @@ export class CardTreeStore {
         this.error = error;
         this.loading = false;
         this.save();
-        this.emit(refresh ? {} : {selection: true, returning});
+        this.emit(refresh
+            ? (treeFocusChanged ? {selection: true, returning: true, treeFocus: true} : {})
+            : {selection: true, returning, treeFocus: treeFocusChanged});
         if (missing.length) this.loadMissingAncestors(selection.notebookId, missing, generation);
         if (context && !current) context.then(() => {
             current = this.documents.get(key);
@@ -630,6 +686,96 @@ export class CardTreeStore {
         if (this.treeVisibility[layout] === visible) return;
         this.treeVisibility[layout] = visible;
         this.save();
+    }
+
+    async focusDocumentTree(doc, {selectDocument = true} = {}) {
+        if (this.disposed || !doc?.id || !doc.notebookId || !doc.path || doc.unavailable || doc.locked ||
+            !this.notebooks.some(notebook => notebook.id === doc.notebookId)) return false;
+        const key = documentKey(doc.notebookId, doc.path);
+        const generation = ++this.treeFocusGeneration;
+        const selectionGeneration = this.generation;
+        await this.loadBranch(doc.notebookId, doc.path);
+        if (this.disposed || generation !== this.treeFocusGeneration || selectionGeneration !== this.generation) return false;
+
+        const root = this.documents.get(key) || doc;
+        const alreadySelected = !this.activeBookmarkGroupId && !this.pendingSelection && !this.error &&
+            this.selection?.notebookId === root.notebookId && this.selection.path === root.path &&
+            this.cards === this.branches.get(key);
+        if (selectDocument && !alreadySelected) {
+            return this.select(this.documentSelection(root), {focusRoot: root});
+        }
+        this.setTreeFocusRoot(root);
+        this.save();
+        this.emit({treeFocus: true});
+        return true;
+    }
+
+    setTreeFocusRoot(root) {
+        if (!this.treeFocusRoot) this.treeFocusExpanded = new Set(this.expanded);
+        this.treeFocusRoot = {...root, title: root.title || root.name || "未命名文档"};
+        this.restoredTreeFocus = null;
+        this.expanded.add(documentKey(root.notebookId, root.path));
+        this.treeSections.notebooks = true;
+    }
+
+    async restoreTreeFocus() {
+        const saved = this.treeFocusRoot
+            ? {id: this.treeFocusRoot.id, notebookId: this.treeFocusRoot.notebookId, path: this.treeFocusRoot.path}
+            : this.restoredTreeFocus;
+        if (!saved) return false;
+        const generation = this.generation;
+        const focusGeneration = this.treeFocusGeneration;
+        const signal = this.controller.signal;
+        const stale = () => signal.aborted || this.disposed || generation !== this.generation ||
+            focusGeneration !== this.treeFocusGeneration;
+        const clear = () => {
+            if (stale()) return false;
+            if (this.treeFocusRoot) this.resetTreeFocus();
+            else if (this.restoredTreeFocus) {
+                this.restoredTreeFocus = null;
+                this.save();
+            }
+            return false;
+        };
+        let notebookId = saved.notebookId;
+        let path = saved.path;
+        if (!this.notebooks.some(notebook => notebook.id === notebookId)) return clear();
+        if (this.api.blockInfo) {
+            try {
+                const info = await this.api.blockInfo(saved.id, signal);
+                if (stale()) return false;
+                if (info?.path?.endsWith(".sy")) {
+                    notebookId = info.box || notebookId;
+                    path = info.path;
+                }
+            } catch {
+                if (stale()) return false;
+            }
+        }
+        if (!this.notebooks.some(notebook => notebook.id === notebookId)) return clear();
+        try { await this.loadBranch(notebookId, parentPath(path)); }
+        catch { return clear(); }
+        if (stale()) return false;
+        const root = this.documents.get(documentKey(notebookId, path));
+        if (!root || root.id !== saved.id) return clear();
+        this.restoredTreeFocus = null;
+        return this.focusDocumentTree(root, {selectDocument: false});
+    }
+
+    exitTreeFocus() {
+        return this.resetTreeFocus();
+    }
+
+    resetTreeFocus(save = true, emit = true) {
+        if (!this.treeFocusRoot) return false;
+        this.treeFocusGeneration++;
+        this.treeFocusRoot = null;
+        this.restoredTreeFocus = null;
+        if (this.treeFocusExpanded) this.expanded = new Set(this.treeFocusExpanded);
+        this.treeFocusExpanded = null;
+        if (save) this.save();
+        if (emit) this.emit({treeFocus: true});
+        return true;
     }
 
     toggleBookmarkGroup(id) {
@@ -796,6 +942,55 @@ export class CardTreeStore {
         this.treeSections[section] = !this.treeSections[section];
         this.save();
         this.emit({treeSections: true});
+    }
+
+    setCalendarVisible(visible) {
+        const next = Boolean(visible);
+        if (next === this.calendar.visible) return;
+        this.calendar.visible = next;
+        this.save();
+        this.emit({calendarVisibility: true, treeSections: true});
+    }
+
+    setCalendarMode(mode) {
+        const next = mode === "activity" ? "activity" : "diary";
+        if (next === this.calendar.lastMode) return;
+        this.calendar.lastMode = next;
+        this.save();
+        this.emit({calendarMode: true});
+    }
+
+    setCalendarWeek(week) {
+        const next = Boolean(week);
+        if (next === this.calendar.week) return;
+        this.calendar.week = next;
+        this.save();
+        this.emit({calendarView: true});
+    }
+
+    setDiarySettings(value = {}) {
+        const next = normalizeDiarySettings({...this.diary, ...value});
+        if (JSON.stringify(next) === JSON.stringify(this.diary)) return;
+        this.diary = next;
+        this.save();
+        this.emit({diarySettings: true});
+    }
+
+    setCalendarActivity(docs, date) {
+        if (!this.calendarActivity) this.cardsBeforeCalendarActivity = this.cards;
+        this.calendarActivity = {date, docs: Array.isArray(docs) ? docs : []};
+        this.cards = this.calendarActivity.docs;
+        this.error = "";
+        this.loading = false;
+        this.emit({calendarActivity: true, cards: true, context: true});
+    }
+
+    clearCalendarActivity(emit = false) {
+        if (!this.calendarActivity) return;
+        this.calendarActivity = null;
+        if (this.cardsBeforeCalendarActivity) this.cards = this.cardsBeforeCalendarActivity;
+        this.cardsBeforeCalendarActivity = null;
+        if (emit) this.emit({calendarActivity: true, cards: true, context: true});
     }
 
     setTreeSectionPreferences(order, visibility) {
@@ -1391,6 +1586,8 @@ export class CardTreeStore {
                 const sameNotebook = notebook.id === selection?.notebookId;
                 await this.select(sameNotebook ? selection : this.notebookSelection(notebook), {
                     refresh: !navigating && (!selection || sameNotebook || this.activeBookmarkGroupId !== null),
+                    preserveTreeFocus: Boolean(this.treeFocusRoot && selection && this.selection &&
+                        selection.notebookId === this.selection.notebookId && selection.id === this.selection.id),
                 });
             }
             else {
@@ -1401,6 +1598,7 @@ export class CardTreeStore {
                 this.emit();
             }
             await this.loadExpanded();
+            await this.restoreTreeFocus();
         } catch (error) {
             if (signal.aborted || generation !== this.generation || this.disposed) return;
             this.pendingSelection = null;

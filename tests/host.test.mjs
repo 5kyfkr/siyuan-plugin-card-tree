@@ -3,11 +3,12 @@ import assert from "node:assert/strict";
 import {build} from "esbuild";
 import vm from "node:vm";
 import {JSDOM} from "jsdom";
+import {PLUGIN_ICON} from "../src/plugin-icon.js";
 
 const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: false, format: "cjs", external: ["siyuan"]});
 
 async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
-    const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], menus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
+    const calls = {icons: [], docks: [], tabs: [], topBars: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], menus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
     let allEditors = [];
     let allTabs = [];
@@ -24,9 +25,10 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     class Plugin {
         async loadData() { return storedSettings; }
         async saveData(name, data) { storedSettings = data; calls.saved.push({name, data}); }
+        addIcons(icons) { calls.icons.push(icons); }
         addTab(options) { calls.tabs.push(options); }
         addDock(options) { calls.docks.push(options); }
-        addTopBar() {}
+        addTopBar(options) { calls.topBars.push(options); }
         addCommand(options) { calls.commands.push(options); }
         openSetting() { calls.settingsOpened++; }
         eventBus = new EventBus();
@@ -187,6 +189,27 @@ test("mobile clients open a workspace and documents without calling the desktop 
     }
 });
 
+test("the dock, toolbar and workspace share a theme-aware card bloom without replacing the native tree icon", async t => {
+    for (const frontend of ["desktop", "browser-desktop", "desktop-window", "mobile", "browser-mobile"]) {
+        const {plugin, calls, dom} = await pluginFor(frontend);
+        t.after(async () => { await plugin.onunload(); dom.window.close(); });
+        assert.equal(calls.docks[0].config.icon, PLUGIN_ICON);
+        assert.equal(calls.topBars[0].icon, PLUGIN_ICON);
+        assert.equal(calls.icons.length, 1);
+        const sprite = dom.window.document.createElementNS("http://www.w3.org/2000/svg", "svg");
+        sprite.innerHTML = calls.icons[0];
+        assert.equal(sprite.querySelector("#iconFiles"), null);
+        const symbol = sprite.querySelector("symbol#" + PLUGIN_ICON);
+        assert.equal(symbol.getAttribute("fill"), "none");
+        assert.equal(symbol.getAttribute("stroke"), "currentColor");
+        assert.equal(symbol.querySelectorAll("path").length, 3);
+        if (frontend === "desktop" || frontend === "browser-desktop") {
+            plugin.openWorkspace();
+            assert.equal(calls.workspaces[0].custom.icon, PLUGIN_ICON);
+        }
+    }
+});
+
 test("docks use the frontend layout and update their own font size immediately", async t => {
     for (const frontend of ["desktop", "mobile", "browser-mobile"]) {
         const {plugin, calls, dom} = await pluginFor(frontend);
@@ -229,6 +252,24 @@ test("docks use the frontend layout and update their own font size immediately",
         calls.docks[0].destroy.call({element});
         assert.equal(element.hasAttribute("data-compact-layout"), false);
     }
+});
+
+test("restored workspace tabs update to the shared plugin icon", async t => {
+    const {plugin, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const headElement = dom.window.document.createElement("div");
+    headElement.innerHTML = `<svg class="item__graphic"><use xlink:href="#iconFiles"></use></svg>
+        <span class="item__close"><svg><use href="#iconClose"></use></svg></span>`;
+    const customTab = {tab: {headElement, icon: "iconFiles"}, element: dom.window.document.createElement("div")};
+    plugin.getOpenedTab = () => ({"card-workspace": [customTab]});
+
+    plugin.onLayoutReady();
+
+    const use = headElement.querySelector("use");
+    assert.equal(customTab.tab.icon, PLUGIN_ICON);
+    assert.equal(use.getAttribute("href"), "#" + PLUGIN_ICON);
+    assert.equal(use.getAttributeNS("http://www.w3.org/1999/xlink", "href"), "#" + PLUGIN_ICON);
+    assert.equal(headElement.querySelector(".item__close use").getAttribute("href"), "#iconClose");
 });
 
 test("the More menu creates an encrypted notebook without persisting its password", async t => {
@@ -654,14 +695,13 @@ test("current-document locate, rename, delete confirmation and native-menu actio
     dom.window.siyuan = {config: {fileTree: {boxDocEnabled: true}}};
     plugin.store.notebooks = [{id: "box", name: "笔记本"}];
     plugin.store.emit({tree: true});
-    for (const [action, expectedId] of [["native-menu", undefined], ["notebook-document-menu", "box"]]) {
-        root.querySelector('[data-tree-key="box:/"] .ct-tree-menu').click();
-        assert.equal(root.querySelector('[data-menu-action="delete"]'), null);
-        root.querySelector(`[data-menu-action="${action}"]`).click();
-        const [item] = calls.nativeMenus.at(-1).items;
-        assert.equal(item.notebookId, "box");
-        assert.equal(item.id, expectedId);
-    }
+    const view = plugin.views.get(root);
+    const rootItems = view.contextItems({id: "", notebookId: "box", path: "/", title: "笔记本"}, false, false);
+    assert.equal(rootItems.some(item => item.action === "notebook-document-menu"), false);
+    await view.actions.nativeMenu({id: "", notebookId: "box"}, {x: 30, y: 45});
+    const [item] = calls.nativeMenus.at(-1).items;
+    assert.equal(item.notebookId, "box");
+    assert.equal(item.id, undefined);
 });
 
 test("the mobile delete menu honors a later fetch guard and closes quietly on cancellation", async t => {
@@ -893,6 +933,7 @@ test("layout readiness retries only the active saved workspace tab before its mo
             <li class="item--focus" data-type="tab-header" data-id="background"></li>
         </ul></section>`;
     const [active, background] = document.querySelectorAll("li");
+    active.innerHTML = background.innerHTML = '<svg class="item__graphic"><use href="#iconFiles"></use></svg>';
     const savedTab = {instance: "Custom", customModelType: plugin.name + "card-workspace"};
     background.dataset.initdata = JSON.stringify(savedTab);
     let backgroundClicks = 0;
@@ -907,9 +948,12 @@ test("layout readiness retries only the active saved workspace tab before its mo
     active.dataset.initdata = JSON.stringify({...savedTab, customModelType: "another-plugin"});
     plugin.onLayoutReady();
     assert.equal(activeClicks, 0);
+    assert.equal(active.querySelector("use").getAttribute("href"), "#iconFiles");
+    assert.equal(background.querySelector("use").getAttribute("href"), "#" + PLUGIN_ICON);
     active.dataset.initdata = JSON.stringify(savedTab);
     plugin.onLayoutReady();
     assert.equal(activeClicks, 1);
+    assert.equal(active.querySelector("use").getAttribute("href"), "#" + PLUGIN_ICON);
     assert.equal(backgroundClicks, 0);
     assert.ok(opened.element.querySelector(".ct-toolbar"));
 });

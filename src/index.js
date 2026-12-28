@@ -1,7 +1,9 @@
 import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getAllEditor, getAllTabs, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
+import {DiaryService} from "./diary-service.js";
 import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
+import {PLUGIN_ICON, PLUGIN_ICON_SYMBOL} from "./plugin-icon.js";
 import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
 import {documentTabTarget, documentTabTargets} from "./tab-bookmarks.js";
@@ -12,10 +14,11 @@ const SETTINGS_FILE = "settings.json";
 const NOTEBOOK_COMMANDS = new Set(["mount", "unmount", "closeBox", "removeBox", "opened-notebook", "lockNotebook", "unlockNotebook"]);
 const TREE_COMMANDS = new Set([
     ...NOTEBOOK_COMMANDS,
-    "create", "rename", "removeDoc", "moveDocs",
+    "create", "rename", "removeDoc", "removeDocByID", "removeDocs", "moveDocs",
     "renamenotebook", "boxDocFeatureChanged",
     "heading2doc", "li2doc", "createdailynote", "docsImported", "notebookIconChanged",
 ]);
+const DIARY_TREE_COMMANDS = new Set(["createdailynote", "removeDoc", "removeDocByID", "removeDocs"]);
 const TREE_SORT_GROUPS = [
     [["fileNameASC", 0, "文件名升序"], ["fileNameDESC", 1, "文件名降序"],
         ["fileNameNatASC", 4, "文件名自然升序"], ["fileNameNatDESC", 5, "文件名自然降序"]],
@@ -46,6 +49,8 @@ export default class CardTreePlugin extends Plugin {
         catch (error) { console.warn("[card-tree] Settings could not be loaded", error); }
         if (this.disposed) return;
         this.store = new CardTreeStore(new KernelAPI(), settings, (data, bookmarksChanged) => this.scheduleSave(data, bookmarksChanged));
+        this.diaryService = new DiaryService(this.store.api, () => this.store.diary, () => this.store.notebooks,
+            () => this.app?.appId || window.siyuan?.app?.appId || window.siyuan?.config?.appId || "");
         this.hoverPreview = new NativeTreeHoverPreview(this.store.api, this.eventBus);
         this.hoverPreview.setEnabled(!this.mobile && this.store.hoverPreviewEnabled);
         this.cardHeightDrafts = {cardHeight: this.store.cardHeight, compactCardHeight: this.store.compactCardHeight};
@@ -79,6 +84,32 @@ export default class CardTreePlugin extends Plugin {
                     conditionalSwitches.forEach(update => update());
                 });
                 return input;
+            },
+        });
+        this.setting.addItem({
+            title: "日记笔记本",
+            description: "选择用于调用思源日记功能的笔记本。日记路径、模板和日期属性跟随该笔记本在思源中的日记设置。",
+            createActionElement: () => {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.setAttribute("aria-label", "日记笔记本");
+                const notebooks = this.store.notebooks.filter(item => !item.locked);
+                if (!notebooks.length) {
+                    const option = document.createElement("option");
+                    option.value = "";
+                    option.textContent = "暂无可用笔记本";
+                    select.append(option);
+                } else {
+                    for (const notebook of notebooks) {
+                        const option = document.createElement("option");
+                        option.value = notebook.id;
+                        option.textContent = notebook.name;
+                        select.append(option);
+                    }
+                }
+                select.value = this.store.diary.notebookId || this.store.notebooks.find(item => item.name === "记录")?.id || notebooks[0]?.id || "";
+                select.addEventListener("change", () => this.store.setDiarySettings({notebookId: select.value}));
+                return select;
             },
         });
         addSwitch("文档树悬停内容预览", "在原生文档信息提示中显示正文摘要和首张本地图片。默认开启，仅桌面鼠标悬停生效。",
@@ -314,6 +345,7 @@ export default class CardTreePlugin extends Plugin {
                 },
             });
         }
+        this.addIcons(PLUGIN_ICON_SYMBOL);
         const plugin = this;
         if (this.usesWorkspaceTab) {
             this.addTab({
@@ -326,12 +358,12 @@ export default class CardTreePlugin extends Plugin {
             data: {},
             config: {
                 position: "RightTop", size: {width: 420, height: 500},
-                icon: "iconFiles", title: "卡片文档树", hotkey: "", index: 0, show: true,
+                icon: PLUGIN_ICON, title: "卡片文档树", hotkey: "", index: 0, show: true,
             },
             init() { plugin.mount(this.element, "dock"); },
             destroy() { plugin.unmount(this.element); },
         });
-        this.addTopBar({icon: "iconFiles", title: "打开卡片文档树", position: "right", callback: () => this.openWorkspace()});
+        this.addTopBar({icon: PLUGIN_ICON, title: "打开卡片文档树", position: "right", callback: () => this.openWorkspace()});
         this.addCommand({langKey: "openCardTree", langText: "打开卡片文档树页签", callback: () => this.openWorkspace()});
         this.addCommand({langKey: "locateCurrentDocument", langText: "定位当前文档", callback: () => this.locateCurrentDocument()});
         this.onNativeClick = event => {
@@ -344,6 +376,7 @@ export default class CardTreePlugin extends Plugin {
             const cmd = event.detail?.cmd;
             if (NOTEBOOK_COMMANDS.has(cmd)) return this.onSync();
             if (cmd === "transactions" || TREE_COMMANDS.has(cmd)) this.hoverPreview.invalidate();
+            if (DIARY_TREE_COMMANDS.has(cmd)) this.refreshDiaryViews({force: true});
             if (!this.views.size) return;
             const data = event.detail?.data;
             if (cmd === "docSortModeChanged" || cmd === "filetreeSortChanged" || cmd === "sort") {
@@ -501,21 +534,38 @@ export default class CardTreePlugin extends Plugin {
         if (this.disposed || !this.usesWorkspaceTab) return;
         for (const tab of this.getOpenedTab()[TAB_TYPE] || []) this.mountWorkspaceTab(tab);
 
-        // An active tab may have been restored before its factory was registered.
-        const header = document.querySelector('.layout__wnd--active .layout-tab-bar [data-type="tab-header"].item--focus[data-initdata]');
-        if (!header) return;
-        let saved;
-        try { saved = JSON.parse(header.dataset.initdata); }
-        catch { return; }
-        if (saved?.instance === "Custom" && saved.customModelType === this.name + TAB_TYPE) header.click();
+        // Saved tabs can have a visible header before SiYuan creates their model.
+        const modelType = this.name + TAB_TYPE;
+        for (const header of document.querySelectorAll('.layout-tab-bar [data-type="tab-header"][data-initdata]')) {
+            if (!header.dataset.initdata.includes(modelType)) continue;
+            let saved;
+            try { saved = JSON.parse(header.dataset.initdata); }
+            catch { continue; }
+            if (saved?.instance !== "Custom" || saved.customModelType !== modelType) continue;
+            this.syncWorkspaceTabIcon(header);
+            if (header.matches(".layout__wnd--active .layout-tab-bar .item--focus")) header.click();
+        }
     }
 
-    mountWorkspaceTab(tab) {
-        const root = tab?.element;
-        if (!root || this.disposed || this.views.has(root)) return;
+    mountWorkspaceTab(model) {
+        const root = model?.element;
+        if (!root || this.disposed) return;
+        if (model.tab) {
+            model.tab.icon = PLUGIN_ICON;
+            this.syncWorkspaceTabIcon(model.tab.headElement);
+        }
+        if (this.views.has(root)) return;
         this.mount(root, "tab");
         // A retained model still points to the old plugin's cleanup callback.
-        tab.destroy = () => this.unmount(root);
+        model.destroy = () => this.unmount(root);
+    }
+
+    syncWorkspaceTabIcon(header) {
+        const use = header?.querySelector(":scope > svg use");
+        if (!use) return;
+        const icon = "#" + PLUGIN_ICON;
+        use.setAttribute("href", icon);
+        use.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", icon);
     }
 
     mount(root, host) {
@@ -527,6 +577,46 @@ export default class CardTreePlugin extends Plugin {
                 if (!requestNotebookUnlock(id)) showMessage("请在思源原生文档树中解锁此笔记本", 3500, "info");
             },
             openBlock: (id, mainPane) => this.openBookmarkBlock(id, mainPane),
+            toggleCalendar: visible => this.store.setCalendarVisible(visible),
+            calendarPrototype: this.store.calendar.enabled ? {
+                notebook: this.diaryService.notebookId(),
+                mode: this.store.calendar.lastMode,
+                week: this.store.calendar.week,
+                onLoad: ({start, end, force = false}) => this.diaryService.loadRange(start, end, {
+                    signal: this.store.controller.signal,
+                    force,
+                }),
+                onOpen: async (key, notebook, {created = false, doc} = {}) => {
+                    const date = new Date(key + "T12:00:00");
+                    let target = doc;
+                    let wasCreated = created;
+                    if (!created || !target?.id) {
+                        target = await this.diaryService.createDiary(date, this.store.controller.signal);
+                        wasCreated = Boolean(target?.id && target.id !== doc?.id);
+                        if (wasCreated) this.diaryService.invalidate();
+                    }
+                    if (!target?.id) throw new Error("无法定位该日期的日记文档");
+                    this.openDocument(target.id);
+                    if (wasCreated) this.scheduleRefresh();
+                    return {doc: target, created: wasCreated};
+                },
+                onCreate: key => this.diaryService.createDiary(new Date(key + "T12:00:00"), this.store.controller.signal).then(async doc => {
+                    this.diaryService.invalidate();
+                    this.scheduleRefresh();
+                    return doc;
+                }),
+                onActivitySelect: async key => {
+                    const items = await this.diaryService.activityDocuments(new Date(key + "T12:00:00"), this.store.controller.signal);
+                    this.store.setCalendarActivity(items, key);
+                },
+                onActivityClear: () => this.store.clearCalendarActivity(true),
+                onModeChange: mode => {
+                    this.store.setCalendarMode(mode);
+                    if (mode === "diary") this.store.clearCalendarActivity(true);
+                },
+                onViewChange: week => this.store.setCalendarWeek(week),
+                onError: error => showMessage("日历加载失败：" + error.message, 4000, "error"),
+            } : undefined,
             pickBookmarkIcon: typeof openEmoji === "function" ? (position, selectedCB) => openEmoji({
                 position, selectedCB,
             }) : undefined,
@@ -561,6 +651,7 @@ export default class CardTreePlugin extends Plugin {
         Promise.resolve(this.storeStartPromise).then(() => {
             this.watchPinnedDocs();
             view.restoreBookmarkGroup();
+            view.refreshCalendar?.({force: true});
         });
         if (this.pendingLocate) {
             const pending = this.pendingLocate;
@@ -890,6 +981,7 @@ export default class CardTreePlugin extends Plugin {
             async () => {
                 try {
                     if (!await this.store.deleteDocument(doc)) return;
+                    this.refreshDiaryViews({force: true});
                     showMessage("文档已删除", 2500, "info");
                 } catch (error) {
                     if (error?.name === "AbortError") return;
@@ -929,7 +1021,7 @@ export default class CardTreePlugin extends Plugin {
         }
         openTab({
             app: this.app,
-            custom: {id: this.name + TAB_TYPE, title: "卡片文档树", icon: "iconFiles"},
+            custom: {id: this.name + TAB_TYPE, title: "卡片文档树", icon: PLUGIN_ICON},
             afterOpen: tab => this.mountWorkspaceTab(tab),
         });
     }
@@ -1002,8 +1094,16 @@ export default class CardTreePlugin extends Plugin {
     scheduleRefresh() {
         clearTimeout(this.refreshTimer);
         this.refreshTimer = setTimeout(() => {
-            if (!this.disposed) Promise.resolve(this.store.refresh()).then(() => this.watchPinnedDocs());
+            if (!this.disposed) Promise.resolve(this.store.refresh()).then(() => {
+                this.watchPinnedDocs();
+                this.refreshDiaryViews({force: true});
+            });
         }, 500);
+    }
+
+    refreshDiaryViews({force = false} = {}) {
+        this.diaryService?.invalidate();
+        for (const view of this.views.values()) view.refreshCalendar?.({force});
     }
 
     scheduleSave(settings, bookmarksChanged) {

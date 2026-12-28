@@ -1,0 +1,803 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>卡片文档树 · 日历预览</title>
+<style>
+    :root {
+        color-scheme: light;
+        --ct-surface: #fdfdfc;
+        --ct-sidebar: #f4f6f8;
+        --ct-text: #242d37;
+        --ct-muted: #63707f;
+        --ct-accent: #2469cc;
+        --ct-hover: #e6ebf0;
+        --line: #e0e5e9;
+        --active: #e3edfb;
+    }
+    * { box-sizing: border-box; }
+    [hidden] { display: none !important; }
+    body {
+        display: flex;
+        height: 100vh;
+        height: 100dvh;
+        margin: 0;
+        color: var(--ct-text);
+        background: var(--ct-surface);
+        font: 13px/1.5 "Segoe UI", "Microsoft YaHei UI", "PingFang SC", sans-serif;
+    }
+    button, textarea { font: inherit; color: inherit; }
+    button { display: flex; align-items: center; padding: 0; border: 0; border-radius: 6px; background: none; cursor: pointer; }
+    button:focus-visible { outline: 2px solid var(--ct-accent); outline-offset: -2px; }
+    svg { flex: none; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
+    .sidebar { display: flex; flex-direction: column; flex: 0 0 240px; min-width: 0; border-right: 1px solid var(--line); background: var(--ct-sidebar); }
+    .mast, .toolbar { display: flex; align-items: center; flex: none; height: 44px; gap: 10px; padding: 0 14px; }
+    .mast { padding-right: 8px; font-size: 15px; font-weight: 600; }
+    .mast > svg { width: 21px; height: 21px; color: var(--ct-accent); stroke-width: 2; }
+    .icon-button { justify-content: center; width: 28px; height: 28px; color: var(--ct-muted); }
+    .icon-button svg { width: 18px; height: 18px; }
+    .mast .mast-calendar-toggle { margin-left: auto; }
+    .mast #hideTree { margin-left: 0; }
+    .tree { overflow-y: auto; padding: 0 5px 16px; scrollbar-width: thin; }
+    .tree section { margin-bottom: 5px; }
+    .ct-tree-section-toggle {
+        width: 100%; gap: 6px; min-height: 34px; padding: 0 6px;
+        color: var(--ct-muted); font-weight: 600; font-size: 12px;
+    }
+    .ct-tree-section-toggle::after {
+        content: ""; margin-inline: auto 3px; width: 7px; height: 7px;
+        border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg);
+    }
+    .ct-tree-section-toggle[aria-expanded="true"]::after { transform: translateY(-2px) rotate(45deg); }
+    .row { width: 100%; min-height: 32px; padding: 0 10px 0 19px; gap: 8px; text-align: left; }
+    .row span { overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+    .row svg { width: 15px; color: var(--ct-muted); }
+    .pinned { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 5px; padding: 0 2px; }
+    .pinned .row { gap: 5px; padding: 0 7px; border: 1px solid var(--line); background: var(--ct-surface); font-size: 12px; }
+    .row[aria-current="page"] { color: var(--ct-accent); background: var(--active); }
+    .row[aria-current="page"] svg { color: inherit; }
+    .folder { padding-left: 9px; font-weight: 500; }
+    .folder::before { content: ""; width: 6px; height: 6px; border: solid var(--ct-muted); border-width: 0 1px 1px 0; transform: rotate(-45deg); }
+    .folder[aria-expanded="true"]::before { transform: translateY(-1px) rotate(45deg); }
+    .children { margin-left: 12px; padding-left: 4px; border-left: 1px solid var(--line); }
+    .children .row { padding-left: 12px; }
+    @media (hover: hover) {
+        .row:hover, .icon-button:hover, .ct-tree-section-toggle:hover { background: var(--ct-hover); }
+    }
+
+    main { flex: 1; display: flex; flex-direction: column; min-width: 0; }
+    .toolbar { color: var(--ct-muted); border-bottom: 1px solid var(--line); padding-inline: 20px; font-size: 12px; }
+    .toolbar .path { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .toolbar .hint { margin-left: auto; white-space: nowrap; font-size: 11px; }
+    .editor { display: flex; flex: 1; flex-direction: column; min-height: 0; width: min(100% - 96px, 720px); margin-inline: auto; padding-top: clamp(36px, 8vh, 84px); }
+    .title { display: flex; align-items: baseline; flex-wrap: wrap; gap: 4px 12px; }
+    h1 { margin: 0; font-size: clamp(23px, 2.45vw, 30px); line-height: 1.45; letter-spacing: -.025em; font-weight: 650; }
+    .weekday { color: var(--ct-muted); font-size: 14px; }
+    textarea { flex: 1; width: 100%; margin-top: 20px; resize: none; padding: 0 0 24px; border: 0; background: transparent; font-size: 16px; line-height: 1.9; outline: none; }
+    textarea::placeholder { color: var(--ct-muted); opacity: .8; }
+    textarea:focus-visible { caret-color: var(--ct-accent); }
+    .status { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); }
+    .activity-view { display: flex; flex: 1; flex-direction: column; min-height: 0; width: min(100% - 96px, 720px); margin-inline: auto; padding-top: clamp(36px, 8vh, 84px); }
+    .activity-heading { display: flex; align-items: baseline; gap: 10px; padding-bottom: 14px; border-bottom: 1px solid var(--line); }
+    .activity-heading h1 { margin: 0; }
+    .activity-count { color: var(--ct-muted); font-size: 12px; }
+    .activity-list { overflow-y: auto; padding: 14px 0 36px; }
+    .activity-item { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 16px; width: 100%; padding: 13px 0; border-bottom: 1px solid var(--line); text-align: left; }
+    .activity-item-title { overflow: hidden; color: var(--ct-text); font-weight: 600; text-overflow: ellipsis; white-space: nowrap; }
+    .activity-item-meta { color: var(--ct-muted); font-size: 11px; }
+    .activity-item-excerpt { grid-column: 1 / -1; overflow: hidden; color: var(--ct-muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; }
+    .activity-item-arrow { align-self: center; color: var(--ct-muted); }
+    .activity-empty { padding: 34px 0; color: var(--ct-muted); }
+    body[data-content="activity"] .editor { display: none; }
+    body[data-content="activity"] .activity-view { display: flex !important; }
+    body[data-content="note"] .activity-view { display: none !important; }
+    @media (hover: hover) {
+        .activity-item:hover { color: var(--ct-accent); }
+        .activity-item:hover .activity-item-title, .activity-item:hover .activity-item-arrow { color: var(--ct-accent); }
+    }
+    .show-tree { display: none; }
+    body[data-view="note"] .sidebar { display: none; }
+    body[data-view="note"] .show-tree { display: flex; }
+    @media (max-width: 650px) {
+        .sidebar { flex: 1; border: 0; }
+        .tree { width: min(100%, 440px); margin-inline: auto; padding-inline: 10px; }
+        .mast { height: 48px; }
+        .row, .ct-tree-section-toggle { min-height: 40px; }
+        body[data-view="tree"] main { display: none; }
+        .toolbar { padding-inline: 10px; gap: 6px; }
+        .toolbar .hint { font-size: 10px; }
+        .editor { width: 100%; padding: 28px 20px 0; }
+        .activity-view { width: 100%; padding: 28px 20px 0; }
+    }
+    @media (prefers-color-scheme: dark) {
+        :root {
+            color-scheme: dark;
+            --ct-surface: #21252b; --ct-sidebar: #282d34; --ct-text: #e6ebf1; --ct-muted: #a7b0be;
+            --ct-accent: #8fbfff; --ct-hover: #363e48; --line: #39414b; --active: #313f55;
+        }
+    }
+</style>
+<!-- Refresh the two embedded sources with node scripts/sync-calendar-prototype.mjs -->
+<style>
+/* BEGIN preview/calendar.css */
+.ct-calendar-dock {
+    flex: none;
+    border-bottom: 1px solid var(--line);
+    background: var(--ct-sidebar);
+    box-shadow: 0 1px 0 color-mix(in srgb, var(--line) 45%, transparent);
+}
+.ct-calendar {
+    --day-size: 24px;
+    --day-height: 26px;
+    --nav-width: 24px;
+    container-type: inline-size;
+    color: var(--ct-muted) !important;
+    user-select: none;
+}
+.ct-calendar .ct-tree-heading { display: flex; align-items: center; gap: 0; min-height: var(--ct-tree-row-height); }
+.ct-calendar :where(.ct-calendar-month-label, .ct-calendar-nav button, .ct-calendar-day) {
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    background: transparent;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+}
+.ct-calendar .ct-calendar-month-label {
+    flex: 0 1 auto;
+    min-width: 0;
+    min-height: var(--ct-tree-row-height);
+    height: auto;
+    padding-inline: 0 4px;
+    color: var(--ct-text);
+    font-size: 13px;
+    font-weight: 600;
+    line-height: 20px;
+    white-space: nowrap;
+}
+.ct-calendar-month-label > span:last-child { display: block; line-height: 20px; }
+.ct-calendar .ct-calendar-mode-toggle {
+    flex: 0 0 28px;
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 28px;
+    min-width: 28px;
+    height: 28px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    border-radius: 5px;
+    color: var(--ct-muted) !important;
+    background: transparent;
+    cursor: pointer;
+}
+.ct-calendar .ct-calendar-mode-toggle svg {
+    display: block;
+    width: 15px;
+    height: 15px;
+    fill: currentColor !important;
+    stroke: none !important;
+    stroke-width: 0 !important;
+}
+.ct-calendar .ct-calendar-nav { display: flex; align-items: center; margin-inline-start: auto; }
+.ct-calendar .ct-calendar-nav button { width: var(--nav-width); height: 28px; color: var(--ct-muted); }
+.ct-calendar .ct-calendar-nav .ct-calendar-today { width: 32px; font-size: 12px; }
+.ct-calendar-prev::before, .ct-calendar-next::before {
+    content: "";
+    width: 7px;
+    height: 7px;
+    border: solid currentColor;
+    border-width: 0 1.5px 1.5px 0;
+    transform: rotate(135deg);
+}
+.ct-calendar-next::before { transform: rotate(-45deg); }
+.ct-calendar-content { padding: 0 4px 5px; font-size: 13px; }
+.ct-calendar-weekdays, .ct-calendar-grid { display: grid; grid-template-columns: repeat(7, minmax(0, 1fr)); }
+.ct-calendar-weekdays { color: var(--ct-muted); font-size: 11px; line-height: 22px; text-align: center; }
+.ct-calendar .ct-calendar-day {
+    min-width: 0;
+    height: var(--day-height);
+    font-variant-numeric: tabular-nums;
+    line-height: 1;
+}
+.ct-calendar-day span {
+    display: grid;
+    place-items: center;
+    position: relative;
+    width: var(--day-size);
+    height: var(--day-size);
+    padding-bottom: 2px;
+    border-radius: 50%;
+}
+.ct-calendar-day:nth-child(7n) span, .ct-calendar-day:nth-child(7n-1) span { color: var(--ct-muted); }
+.ct-calendar .ct-calendar-day--outside span { color: color-mix(in srgb, var(--ct-muted) 51%, transparent); }
+.ct-calendar-day--existing span::after {
+    content: "";
+    position: absolute;
+    bottom: 2px;
+    width: 3px;
+    height: 3px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: .76;
+}
+.ct-calendar[data-mode="activity"] .ct-calendar-day--activity span::after {
+    content: "";
+    position: absolute;
+    width: 4px;
+    height: 4px;
+    bottom: 2px;
+    border-radius: 50%;
+    background: currentColor;
+    opacity: .9;
+}
+.ct-calendar .ct-calendar-day--today span { box-shadow: inset 0 0 0 1.5px var(--ct-accent); color: var(--ct-accent); font-weight: 600; }
+@media (hover: hover) {
+    .ct-calendar .ct-calendar-nav button:hover, .ct-calendar .ct-calendar-month-label:hover,
+    .ct-calendar .ct-calendar-month-label:hover svg { color: var(--ct-accent); }
+    .ct-calendar .ct-calendar-nav button:hover, .ct-calendar-day:hover span { background: var(--ct-hover); }
+    .ct-calendar .ct-calendar-mode-toggle:hover { color: var(--ct-accent) !important; background: var(--ct-hover); }
+}
+.ct-calendar .ct-calendar-day--selected span {
+    background: var(--ct-accent);
+    color: var(--b3-theme-on-primary, var(--ct-surface));
+    font-weight: 600;
+}
+@container (max-width: 203px) {
+    .ct-calendar .ct-calendar-month-label { padding-inline: 2px 4px; font-size: 12px; }
+    .ct-calendar .ct-tree-heading { --nav-width: 21px; }
+    .ct-calendar-content { --day-size: 22px; font-size: 12px; padding-inline: 0; }
+    .ct-calendar .ct-calendar-mode-toggle { flex-basis: 24px; width: 24px; min-width: 24px; height: 24px; }
+}
+@container (min-width: 300px) {
+    .ct-calendar .ct-tree-heading { --nav-width: 32px; }
+    .ct-calendar-content { --day-height: 34px; --day-size: 30px; font-size: 14px; }
+    .ct-calendar-day--existing span::after { bottom: 4px; }
+}
+/* END preview/calendar.css */
+</style>
+</head>
+<body data-view="tree" data-content="note">
+<svg xmlns="http://www.w3.org/2000/svg" aria-hidden="true" style="position:absolute;width:0;height:0">
+    <defs>
+        <symbol id="logo" viewBox="0 0 24 24"><path d="M7.3 8.35C8.25 5.55 9.9 3.65 12 2.25c2.1 1.4 3.75 3.3 4.7 6.1M2.5 7.5C7.5 7.5 12 10 12 15v6c-5 0-9.5-2.5-9.5-7.5ZM21.5 7.5C16.5 7.5 12 10 12 15v6c5 0 9.5-2.5 9.5-7.5Z"/></symbol>
+        <symbol id="panel" viewBox="0 0 24 24"><rect x="3" y="4" width="18" height="16" rx="2"/><path d="M9 4v16"/></symbol>
+        <symbol id="calendar" viewBox="0 0 24 24"><rect x="3" y="5" width="18" height="16" rx="2"/><path d="M8 3v4M16 3v4M3 10h18M8 14h.1M12 14h.1M16 14h.1M8 17h.1M12 17h.1"/></symbol>
+        <symbol id="filter" viewBox="0 0 256 256"><path fill="currentColor" d="M228.77,50.34A13.8,13.8,0,0,0,216,42H40A14,14,0,0,0,29.67,65.42l.06.07L98,138.38V216a14,14,0,0,0,21.77,11.64l32-21.33A14,14,0,0,0,158,194.66V138.38l68.33-73A13.82,13.82,0,0,0,228.77,50.34Zm-11.26,6.94L147.62,131.9A6,6,0,0,0,146,136v58.66a2,2,0,0,1-.89,1.67l-32,21.33A2,2,0,0,1,110,216V136a6,6,0,0,0-1.62-4.1L38.53,57.32A2,2,0,0,1,40,54H216a1.9,1.9,0,0,1,1.83,1.19A1.86,1.86,0,0,0,217.51,57.28Z"/></symbol>
+        <symbol id="diary" viewBox="0 0 256 256"><path fill="currentColor" d="M182,112a6,6,0,0,1-6,6H112a6,6,0,0,1,0-12h64A6,6,0,0,1,182,112Zm-6,26H112a6,6,0,0,0,0,12h64a6,6,0,0,0,0-12Zm46-90V208a14,14,0,0,1-14,14H48a14,14,0,0,1-14-14V48A14,14,0,0,1,48,34H208A14,14,0,0,1,222,48ZM48,210H74V46H48a2,2,0,0,0-2,2V208A2,2,0,0,0,48,210ZM210,48a2,2,0,0,0-2-2H86V210H208a2,2,0,0,0,2-2Z"/></symbol>
+        <symbol id="pin" viewBox="0 0 24 24"><path d="M8 3h8v3l-1 1v4l3 3v2H6v-2l3-3V7L8 6zM12 16v5"/></symbol>
+        <symbol id="recent" viewBox="0 0 24 24"><path d="M4 10a8 8 0 1 1 1 7M3 5v5h5M12 7v5l3 2"/></symbol>
+        <symbol id="bookmark" viewBox="0 0 24 24"><path d="M6 4q0-1 1-1h10q1 0 1 1v17l-6-4-6 4Z"/></symbol>
+        <symbol id="notebook" viewBox="0 0 24 24"><path d="M6 5H4v16h13v-2M8 3h12v14H8ZM11 7h6"/></symbol>
+        <symbol id="file" viewBox="0 0 24 24"><path d="M5 3h9l5 5v13H5ZM14 3v6h5"/></symbol>
+        <symbol id="folder" viewBox="0 0 24 24"><path d="M3 5h7l2 3h9v11H3Z"/></symbol>
+    </defs>
+</svg>
+<aside class="sidebar" aria-label="卡片文档树侧栏">
+    <header class="mast">
+        <svg aria-hidden="true"><use href="#logo"/></svg>卡片文档树
+        <button type="button" class="icon-button mast-calendar-toggle" id="toggleCalendar" title="打开日历" aria-label="打开日历" aria-expanded="false"><svg><use href="#calendar"/></svg></button>
+        <button type="button" class="icon-button" id="hideTree" title="收起文档树" aria-label="收起文档树"><svg><use href="#panel"/></svg></button>
+    </header>
+    <section class="ct-calendar-dock" id="calendarDock" hidden>
+        <div class="ct-calendar">
+            <div class="ct-tree-heading"></div>
+            <div class="ct-calendar-content" id="dates" role="region" aria-label="日历"></div>
+        </div>
+    </section>
+    <nav class="tree" aria-label="日历和文档">
+        <section>
+            <button type="button" class="ct-tree-section-toggle" aria-expanded="true" aria-controls="pinned"><svg><use href="#pin"/></svg>置顶文档</button>
+            <div class="pinned" id="pinned"></div>
+        </section>
+        <section>
+            <button type="button" class="ct-tree-section-toggle" aria-expanded="true" aria-controls="history"><svg><use href="#recent"/></svg>最近浏览</button>
+            <div id="history"></div>
+        </section>
+        <section>
+            <button type="button" class="ct-tree-section-toggle" aria-expanded="true" aria-controls="bookmarks"><svg><use href="#bookmark"/></svg>书签</button>
+            <div id="bookmarks"></div>
+        </section>
+        <section>
+            <button type="button" class="ct-tree-section-toggle" aria-expanded="true" aria-controls="books"><svg><use href="#notebook"/></svg>笔记本</button>
+            <div id="books">
+                <button type="button" class="row folder" aria-expanded="true" aria-controls="library"><svg><use href="#folder"/></svg>知识库</button>
+                <div class="children" id="library"></div>
+            </div>
+        </section>
+    </nav>
+</aside>
+<main>
+    <header class="toolbar">
+        <button type="button" class="icon-button show-tree" id="showTree" title="展开文档树" aria-label="展开文档树"><svg><use href="#panel"/></svg></button>
+        <span class="path" id="path"></span>
+        <span class="hint">模拟数据 · 刷新后重置</span>
+    </header>
+    <article class="editor">
+        <div class="title"><h1 id="noteTitle"></h1><span class="weekday" id="weekday"></span></div>
+        <textarea id="noteContent" aria-label="文档正文" placeholder="写下这一天的事…" spellcheck="false"></textarea>
+        <span class="status" role="status" id="documentState"></span>
+    </article>
+    <section class="activity-view" id="activityView" hidden aria-live="polite">
+        <div class="activity-heading">
+            <h1 id="activityTitle"></h1>
+            <span class="activity-count" id="activityCount"></span>
+        </div>
+        <div class="activity-list" id="activityList"></div>
+    </section>
+</main>
+<script type="module">
+/* BEGIN src/calendar-prototype.js */
+import {menuIcon} from "./menu-icons.js";
+
+const WEEKDAYS = ["一", "二", "三", "四", "五", "六", "日"];
+const MONTH_FORMATTER = new Intl.DateTimeFormat("zh-CN", {year: "numeric", month: "long"});
+const DATE_FORMATTER = new Intl.DateTimeFormat("zh-CN", {year: "numeric", month: "long", day: "numeric", weekday: "short"});
+
+function dateKey(date) {
+    const pad = value => String(value).padStart(2, "0");
+    return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function addDays(date, days) {
+    return new Date(date.getFullYear(), date.getMonth(), date.getDate() + days);
+}
+
+function sameMonth(a, b) {
+    return a.getFullYear() === b.getFullYear() && a.getMonth() === b.getMonth();
+}
+
+function calendarRange(date, week) {
+    const year = date.getFullYear();
+    const month = date.getMonth();
+    const first = week ? date : new Date(year, month, 1);
+    const offset = (first.getDay() + 6) % 7;
+    const days = new Date(year, month + 1, 0).getDate();
+    return {start: addDays(first, -offset), count: week ? 7 : Math.ceil((offset + days) / 7) * 7};
+}
+
+function asMap(value) {
+    return value instanceof Map ? value : new Map(Object.entries(value || {}));
+}
+
+export class DailyCalendarPrototype {
+    constructor(section, {
+        notebook = "",
+        mode = "diary",
+        week = true,
+        onLoad,
+        onOpen,
+        onCreate,
+        onActivitySelect,
+        onActivityClear,
+        onModeChange,
+        onViewChange,
+        onError,
+        today = new Date(),
+    } = {}) {
+        this.section = section;
+        this.notebook = notebook;
+        this.mode = mode === "activity" ? "activity" : "diary";
+        this.week = week !== false;
+        this.onLoad = onLoad;
+        this.onOpen = onOpen;
+        this.onCreate = onCreate;
+        this.onActivitySelect = onActivitySelect;
+        this.onActivityClear = onActivityClear;
+        this.onModeChange = onModeChange;
+        this.onViewChange = onViewChange;
+        this.onError = onError;
+        this.today = today;
+        this.selected = today;
+        this.activitySelection = null;
+        this.cursor = today;
+        this.loading = false;
+        this.existing = new Set();
+        this.documents = new Map();
+        this.activity = new Map();
+        this.activityDocuments = new Map();
+        this.requestId = 0;
+        this.renderShell();
+        this.render();
+        this.refresh();
+    }
+
+    renderShell() {
+        const heading = this.section.querySelector(".ct-tree-heading");
+        heading.innerHTML = `
+            <button type="button" class="ct-calendar-mode-toggle"></button>
+            <button type="button" class="ct-calendar-month-label"><span></span></button>
+            <div class="ct-calendar-nav">
+                <button type="button" class="ct-calendar-prev"></button>
+                <button type="button" class="ct-calendar-today" title="回到今天" aria-label="回到今天">今天</button>
+                <button type="button" class="ct-calendar-next"></button>
+            </div>`;
+        this.monthLabel = heading.querySelector(".ct-calendar-month-label");
+        this.modeToggle = heading.querySelector(".ct-calendar-mode-toggle");
+        this.prev = heading.querySelector(".ct-calendar-prev");
+        this.next = heading.querySelector(".ct-calendar-next");
+        this.monthLabel.onclick = () => {
+            this.week = !this.week;
+            this.onViewChange?.(this.week);
+            this.render();
+            this.refresh();
+        };
+        this.modeToggle.onclick = () => this.setMode(this.mode === "diary" ? "activity" : "diary");
+        this.prev.onclick = () => this.move(-1);
+        this.next.onclick = () => this.move(1);
+        heading.querySelector(".ct-calendar-today").onclick = () => this.goToday();
+
+        const content = this.section.querySelector(".ct-calendar-content");
+        content.innerHTML = `
+            <div class="ct-calendar-weekdays" aria-hidden="true">${WEEKDAYS.map(day => `<span>${day}</span>`).join("")}</div>
+            <div class="ct-calendar-grid" role="group" aria-label="日历日期"></div>`;
+        this.grid = content.querySelector(".ct-calendar-grid");
+        this.grid.onkeydown = event => {
+            const step = {ArrowLeft: -1, ArrowRight: 1, ArrowUp: -7, ArrowDown: 7}[event.key];
+            if (!step || event.altKey || event.ctrlKey || event.metaKey) return;
+            event.preventDefault();
+            const index = Number(event.target.dataset.index);
+            this.cursor = addDays(this.start, index + step);
+            this.render();
+            this.grid.querySelector('[tabindex="0"]')?.focus();
+        };
+    }
+
+    async refresh({force = false} = {}) {
+        const requestId = ++this.requestId;
+        this.loading = true;
+        this.render();
+        try {
+            const {start, count} = calendarRange(this.cursor, this.week);
+            const data = await this.onLoad?.({
+                date: this.cursor,
+                mode: this.mode,
+                notebook: this.notebook,
+                start,
+                end: addDays(start, count - 1),
+                force,
+            });
+            if (requestId !== this.requestId || this.section.isConnected === false) return;
+            this.existing = data?.existing instanceof Set ? data.existing : new Set(data?.existing || []);
+            this.documents = data?.documents instanceof Map ? data.documents : new Map(Object.entries(data?.documents || {}));
+            this.activity = asMap(data?.activity);
+            this.activityDocuments = data?.activityDocuments instanceof Map ? data.activityDocuments : new Map(Object.entries(data?.activityDocuments || {}));
+        } catch (error) {
+            if (requestId === this.requestId) this.onError?.(error);
+        } finally {
+            if (requestId === this.requestId) {
+                this.loading = false;
+                this.render();
+            }
+        }
+    }
+
+    move(delta) {
+        if (this.week) this.cursor = addDays(this.cursor, delta * 7);
+        else {
+            const first = new Date(this.cursor.getFullYear(), this.cursor.getMonth() + delta, 1);
+            this.cursor = [this.selected, this.today].find(date => date && sameMonth(date, first)) || first;
+        }
+        this.refresh();
+    }
+
+    async goToday() {
+        this.cursor = this.today;
+        this.selected = this.today;
+        await this.refresh();
+        if (this.mode !== "activity") return;
+        const key = dateKey(this.today);
+        if (dateKey(this.cursor) !== key) return;
+        this.activitySelection = key;
+        this.render();
+        this.onActivitySelect?.(key, this.notebook, {
+            count: Number(this.activity.get(key) || 0),
+            docs: this.activityDocuments.get(key) || [],
+        });
+    }
+
+    setMode(mode) {
+        if (mode !== "diary" && mode !== "activity") return;
+        if (this.mode === mode) return;
+        this.mode = mode;
+        if (mode === "diary") this.activitySelection = null;
+        this.onModeChange?.(mode, dateKey(this.selected || this.today));
+        this.refresh({force: true});
+    }
+
+    render() {
+        this.section.dataset.mode = this.mode;
+        this.modeToggle.innerHTML = menuIcon(this.mode === "diary" ? "calendar" : "funnel");
+        const nextMode = this.mode === "diary" ? "当天文档" : "日记";
+        this.modeToggle.title = `切换到${nextMode}模式`;
+        this.modeToggle.setAttribute("aria-label", `当前为${this.mode === "diary" ? "日记" : "当天文档"}模式，${this.modeToggle.title}`);
+        this.modeToggle.dataset.mode = this.mode;
+        const month = MONTH_FORMATTER.format(this.cursor);
+        this.monthLabel.lastElementChild.textContent = month;
+        this.monthLabel.title = this.week ? "切换到月历" : "切换到周历";
+        this.monthLabel.setAttribute("aria-label", `${month}，${this.monthLabel.title}`);
+        for (const [button, direction] of [[this.prev, "上"], [this.next, "下"]]) {
+            button.title = direction + (this.week ? "周" : "个月");
+            button.setAttribute("aria-label", button.title);
+        }
+        const {start, count} = calendarRange(this.cursor, this.week);
+        this.start = start;
+        const today = dateKey(this.today);
+        const selected = this.selected && dateKey(this.selected);
+        const cursor = dateKey(this.cursor);
+        const fragment = document.createDocumentFragment();
+        for (let index = 0; index < count; index++) {
+            const date = addDays(start, index);
+            const key = dateKey(date);
+            const exists = this.existing.has(key);
+            const activityCount = Number(this.activity.get(key) || 0);
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "ct-calendar-day";
+            button.dataset.date = key;
+            button.dataset.index = index;
+            button.tabIndex = key === cursor ? 0 : -1;
+            const action = this.mode === "activity"
+                ? `${activityCount ? `${activityCount} 篇当天文档` : "没有当天文档"}`
+                : (exists ? "打开日记" : "新建日记");
+            button.title = `${DATE_FORMATTER.format(date)} · ${action}`;
+            button.setAttribute("aria-label", button.title);
+            button.setAttribute("aria-pressed", String(key === selected));
+            if (key === today) button.setAttribute("aria-current", "date");
+            button.classList.toggle("ct-calendar-day--outside", !this.week && !sameMonth(date, this.cursor));
+            button.classList.toggle("ct-calendar-day--existing", this.mode === "diary" && exists);
+            button.classList.toggle("ct-calendar-day--activity", this.mode === "activity" && activityCount > 0);
+            button.dataset.activityCount = String(activityCount);
+            button.classList.toggle("ct-calendar-day--selected", key === selected);
+            button.classList.toggle("ct-calendar-day--today", key === today);
+            if (this.loading) button.classList.add("ct-calendar-day--loading");
+            const number = document.createElement("span");
+            number.textContent = date.getDate();
+            button.append(number);
+            button.onclick = () => this.select(date);
+            fragment.append(button);
+        }
+        this.grid.replaceChildren(fragment);
+    }
+
+    async select(date) {
+        const restoreFocus = this.grid.contains(document.activeElement);
+        const outside = !this.week && !sameMonth(date, this.cursor);
+        this.selected = this.cursor = date;
+        if (outside) await this.refresh();
+        const key = dateKey(date);
+        if (this.mode === "activity") {
+            if (this.activitySelection === key) {
+                this.activitySelection = null;
+                this.selected = null;
+                this.render();
+                this.onActivityClear?.(key, this.notebook);
+                return;
+            }
+            this.activitySelection = key;
+            this.selected = date;
+            this.render();
+            this.onActivitySelect?.(key, this.notebook, {
+                count: Number(this.activity.get(key) || 0),
+                docs: this.activityDocuments.get(key) || [],
+            });
+        } else {
+            let created = false;
+            let document = this.documents.get(key) || null;
+            let handled = false;
+            try {
+                if (document) {
+                    const resolved = await this.onOpen?.(key, this.notebook, {created: false, doc: document});
+                    if (resolved === null) {
+                        this.documents.delete(key);
+                        this.existing.delete(key);
+                        document = null;
+                    } else {
+                        handled = true;
+                        if (resolved?.doc) {
+                            document = resolved.doc;
+                            created = Boolean(resolved.created);
+                            this.documents.set(key, document);
+                            this.existing.add(key);
+                        }
+                    }
+                }
+                if (!document) created = false;
+            } catch (error) {
+                this.onError?.(error);
+                return;
+            }
+            if (!document) {
+                try {
+                    document = await this.onCreate?.(key, this.notebook);
+                } catch (error) {
+                    this.onError?.(error);
+                    return;
+                }
+                if (!document) return;
+                this.documents.set(key, document);
+                this.existing.add(key);
+                created = true;
+                if (!handled) {
+                    try {
+                        const resolved = await this.onOpen?.(key, this.notebook, {created: true, doc: document});
+                        if (resolved?.doc) {
+                            document = resolved.doc;
+                            this.documents.set(key, document);
+                        }
+                    } catch (error) {
+                        this.onError?.(error);
+                        return;
+                    }
+                }
+            }
+            this.render();
+        }
+        if (restoreFocus) this.grid.querySelector('[tabindex="0"]')?.focus({preventScroll: true});
+    }
+
+    destroy() {
+        this.requestId++;
+        this.section.remove();
+    }
+}
+
+export function mountDailyCalendarPrototype(section, options) {
+    return new DailyCalendarPrototype(section, options);
+}
+/* END src/calendar-prototype.js */
+
+const $ = selector => document.querySelector(selector);
+const narrow = matchMedia("(max-width: 650px)");
+const editor = $("#noteContent");
+const prototypeToday = new Date();
+const todayKey = dateKey(prototypeToday);
+const dateOffset = offset => dateKey(addDays(prototypeToday, offset));
+const notes = new Map([
+    ["年度计划", "读完书架上那一排没翻完的书。\n\n给每个月留一个空白的周末，去一个没去过的地方。"],
+    ["阅读札记", "读书时先记下感兴趣的问题，隔几天再回来看。"],
+    ["海边的散步路线", "从旧书店旁的巷子走到码头，沿堤岸向西，经过灯塔后从松林小路回来。全程约四公里。"],
+    ["写给春天的清单", "把阳台上的薄荷换个大盆。\n带胶片相机去江边拍一卷照片。"],
+    ["旧书店地图", "沿着河往北走，第二个路口的蓝色招牌后面有一家很小的书店。周三休息。"],
+    ["旅行手记", "下一站想去濑户内海。先把船期和住处标到同一张地图上。"],
+    ["灵感收集", "收集一些城市里的声音，做成一份可以听的旅行日记。"],
+]);
+const activityItems = new Map([
+    [dateOffset(-5), [
+        {title: "项目复盘", meta: "修改于 18:20 · 项目", excerpt: "把本周完成的事项和还需要跟进的两个问题整理到一起。"},
+        {title: "阅读札记", meta: "修改于 16:08 · 阅读", excerpt: "读书时先记下感兴趣的问题，隔几天再回来看。"},
+    ]],
+    [dateOffset(-2), [
+        {title: "旧书店地图", meta: "修改于 15:34 · 灵感", excerpt: "沿着河往北走，第二个路口的蓝色招牌后面有一家很小的书店。"},
+    ]],
+    [todayKey, [
+        {title: "晨间散步记录", meta: "修改于 09:42 · 日记", excerpt: "雾很薄，远处的灯塔只露出白色的塔顶。", noteKey: todayKey},
+        {title: "旅行手记", meta: "创建于 11:10 · 文档", excerpt: "下一站想去濑户内海。先把船期和住处标到同一张地图上。"},
+        {title: "周末照片整理", meta: "修改于 19:06 · 图片", excerpt: "把这几天的照片按从渡口到山顶的顺序排好。"},
+    ]],
+    [dateOffset(2), [
+        {title: "灵感收集", meta: "修改于 10:26 · 灵感", excerpt: "收集一些城市里的声音，做成一份可以听的旅行日记。"},
+        {title: "待办清单", meta: "创建于 14:00 · 任务", excerpt: "周末前确认船期，给相机充电，带一本薄书。"},
+    ]],
+]);
+const activityData = new Map([...activityItems].map(([key, items]) => [key, items.length]));
+for (const items of activityItems.values()) {
+    for (const item of items) notes.set(item.noteKey || item.title, notes.get(item.noteKey || item.title) || item.excerpt);
+}
+notes.set(todayKey, "早上沿着海边走了一圈。雾很薄，远处的灯塔只露出白色的塔顶。\n\n回家把这几天的照片挑了十张，按从渡口到山顶的顺序排好。翻到最后才发现，最喜欢的还是出发前随手拍的那一张。\n\n晚上想把这条路画下来，寄给上次一起坐船的朋友。");
+
+let current;
+let recent = ["海边的散步路线", "写给春天的清单"];
+function rows(id, keys) {
+    $(id).replaceChildren(...keys.map(key => {
+        const button = document.createElement("button");
+        button.className = "row";
+        button.type = "button";
+        button.dataset.key = key;
+        button.innerHTML = '<svg aria-hidden="true"><use href="#file"/></svg><span></span>';
+        button.lastChild.textContent = key;
+        button.onclick = () => {
+            if (/^\d{4}-\d{2}-\d{2}$/.test(key)) {
+                calendar.setMode("diary");
+                calendar.select(new Date(key + "T12:00:00"));
+            } else {
+                calendar.selected = null;
+                calendar.render();
+                show(key);
+            }
+        };
+        return button;
+    }));
+}
+
+function show(key, created = false, initial = false) {
+    current = key;
+    const day = /^\d{4}-\d{2}-\d{2}$/.test(key) ? new Date(key + "T12:00:00") : null;
+    document.body.dataset.content = "note";
+    $("#activityView").hidden = true;
+    $("#path").textContent = day ? "知识库　/　日记　/　" + day.getFullYear() : "知识库　/　" + key;
+    $("#noteTitle").textContent = day ? day.toLocaleDateString("zh-CN", {dateStyle: "long"}) : key;
+    $("#weekday").textContent = day ? day.toLocaleDateString("zh-CN", {weekday: "long"}) : "";
+    $("#documentState").textContent = (created ? "已新建 " : "已打开 ") + key;
+    editor.value = notes.get(key) || "";
+    editor.placeholder = day ? "写下这一天的事…" : "开始记录…";
+    editor.scrollTop = 0;
+    document.title = key + " · 卡片文档树预览";
+    recent = [key, ...recent.filter(item => item !== key)].slice(0, 3);
+    rows("#history", recent);
+    for (const row of document.querySelectorAll("[data-key]")) {
+        if (row.dataset.key === key) row.setAttribute("aria-current", "page");
+        else row.removeAttribute("aria-current");
+    }
+    if (!initial && narrow.matches) document.body.dataset.view = "note";
+    if (created) editor.focus();
+}
+
+function showActivity(key) {
+    const day = new Date(key + "T12:00:00");
+    const items = activityItems.get(key) || [];
+    document.body.dataset.content = "activity";
+    $("#activityView").hidden = false;
+    $("#activityTitle").textContent = day.toLocaleDateString("zh-CN", {dateStyle: "long"});
+    $("#activityCount").textContent = items.length ? `${items.length} 篇文档` : "没有当天文档";
+    const list = $("#activityList");
+    if (!items.length) {
+        list.replaceChildren(Object.assign(document.createElement("p"), {className: "activity-empty", textContent: "这一天没有创建或修改过的文档。"}));
+    } else {
+        list.replaceChildren(...items.map(item => {
+            const button = document.createElement("button");
+            button.type = "button";
+            button.className = "activity-item";
+            button.innerHTML = '<span class="activity-item-title"></span><span class="activity-item-meta"></span><span class="activity-item-excerpt"></span><span class="activity-item-arrow" aria-hidden="true">›</span>';
+            button.querySelector(".activity-item-title").textContent = item.title;
+            button.querySelector(".activity-item-meta").textContent = item.meta;
+            button.querySelector(".activity-item-excerpt").textContent = item.excerpt;
+            button.onclick = () => show(item.noteKey || item.title);
+            return button;
+        }));
+    }
+    $("#path").textContent = "知识库　/　当天文档";
+    document.title = `${day.toLocaleDateString("zh-CN", {dateStyle: "long"})} · 当天文档`;
+    if (narrow.matches) document.body.dataset.view = "note";
+}
+
+const calendar = mountDailyCalendarPrototype($(".ct-calendar"), {
+    today: prototypeToday,
+    activity: activityData,
+    onOpen(key, notebook, {created}) { show(key, created); },
+    onActivitySelect(key) { showActivity(key); },
+    onActivityClear() { show("海边的散步路线"); },
+    onModeChange(mode, key) { mode === "activity" ? showActivity(key) : show(key); },
+});
+const calendarDock = $("#calendarDock");
+const calendarToggle = $("#toggleCalendar");
+function setCalendarVisible(visible) {
+    calendarDock.hidden = !visible;
+    calendarToggle.setAttribute("aria-expanded", String(visible));
+    calendarToggle.title = visible ? "关闭日历" : "打开日历";
+    calendarToggle.setAttribute("aria-label", calendarToggle.title);
+}
+calendarToggle.onclick = () => setCalendarVisible(calendarDock.hidden);
+for (const toggle of document.querySelectorAll("[aria-controls]")) {
+    toggle.onclick = () => {
+        const content = document.getElementById(toggle.getAttribute("aria-controls"));
+        content.hidden = !content.hidden;
+        toggle.setAttribute("aria-expanded", String(!content.hidden));
+    };
+}
+$("#hideTree").onclick = () => { document.body.dataset.view = "note"; };
+$("#showTree").onclick = () => { document.body.dataset.view = "tree"; };
+editor.oninput = () => notes.set(current, editor.value);
+rows("#pinned", ["年度计划", "阅读札记"]);
+rows("#bookmarks", ["旧书店地图"]);
+rows("#library", ["旅行手记", "灵感收集"]);
+show(todayKey, false, true);
+</script>
+</body>
+</html>

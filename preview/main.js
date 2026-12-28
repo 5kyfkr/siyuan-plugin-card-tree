@@ -1,6 +1,9 @@
 import "../src/index.css";
 import {CardTreeStore} from "../src/store.js";
 import {CardTreeView} from "../src/view.js";
+import {PLUGIN_ICON_SYMBOL} from "../src/plugin-icon.js";
+
+document.querySelector("body > svg defs").insertAdjacentHTML("beforeend", PLUGIN_ICON_SYMBOL);
 
 const entries = [
     {id: "p-1", title: "年度计划", path: "/p-1.sy", notebookId: "b1", mtime: 1710000000, subFileCount: 3, excerpt: "把长期目标分成可执行的季度计划。"},
@@ -43,6 +46,15 @@ const mobile = mode === "mobile" || mode === "mobile-dock";
 new CardTreeView(root, store, {
     open(id) { document.title = `已选择：${id}`; },
     openBlock(id) { document.title = `已定位块：${id}`; },
+    calendarPrototype: {
+        notebook: "知识库",
+        onCreate(date, notebook) {
+            document.title = `模拟创建日记：${date} · ${notebook}`;
+        },
+        onOpen(date, notebook, {created} = {}) {
+            document.title = `${created ? "模拟打开新建日记" : "模拟打开日记"}：${date} · ${notebook}`;
+        },
+    },
     workspace() { location.search = mobile ? "?host=mobile" : ""; },
 }, host, mobile);
 store.start();
