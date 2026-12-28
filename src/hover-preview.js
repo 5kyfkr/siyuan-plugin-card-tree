@@ -221,6 +221,7 @@ export class CardTreeRowHoverPreview {
         const state = {
             row, doc,
             mode: row.closest?.(".ct-card") ? "card" : "tree",
+            metadata: null,
             key: this.store.previewKey(doc),
             controller: new AbortController(),
             token: ++this.sequence,
@@ -243,6 +244,7 @@ export class CardTreeRowHoverPreview {
             this.position(state);
             const cached = this.store.previews.get(state.key);
             if (!cached || cached.error) void this.load(state);
+            if (state.doc.notebookDocument) void this.loadMetadata(state);
         }, 250);
     }
 
@@ -259,9 +261,10 @@ export class CardTreeRowHoverPreview {
         title.textContent = state.doc.title || "未命名文档";
         card.append(title);
         const metadata = [];
-        if (Number(state.doc.subFileCount) > 0) metadata.push(`${Number(state.doc.subFileCount)} 篇子文档`);
-        const updated = hoverDate(state.doc.mtime) || hoverDate(state.doc.hMtime);
-        const created = hoverDate(state.doc.ctime) || hoverDate(state.doc.hCtime);
+        const subFileCount = state.metadata?.subFileCount ?? state.doc.subFileCount;
+        if (Number(subFileCount) > 0) metadata.push(`${Number(subFileCount)} 篇子文档`);
+        const updated = hoverDate(state.metadata?.mtime) || hoverDate(state.doc.mtime) || hoverDate(state.doc.hMtime);
+        const created = hoverDate(state.metadata?.ctime) || hoverDate(state.doc.ctime) || hoverDate(state.doc.hCtime);
         if (updated) metadata.push(`更新于 ${updated}`);
         if (created) metadata.push(`创建于 ${created}`);
         if (metadata.length) {
@@ -305,6 +308,19 @@ export class CardTreeRowHoverPreview {
             this.render(state, preview);
         }
         this.position(state);
+    }
+
+    async loadMetadata(state) {
+        if (!this.isCurrent(state) || typeof this.store.api.docInfo !== "function") return;
+        try {
+            const metadata = await this.store.api.docInfo(state.doc.id, state.doc.notebookId, state.controller.signal);
+            if (!this.isCurrent(state) || !metadata) return;
+            state.metadata = metadata;
+            this.render(state, this.store.previews.get(state.key));
+            this.position(state);
+        } catch {
+            // Metadata is optional; the notebook preview remains usable without it.
+        }
     }
 
     position(state) {

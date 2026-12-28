@@ -152,11 +152,31 @@ test("bookmark document metadata requests direct-child counts and decodes local 
         assert.equal(endpoint, "/api/block/getDocsInfo");
         assert.deepEqual(JSON.parse(options.body), {ids: ["note", "unknown"], refCount: false, av: false});
         return {ok: true, json: async () => ({code: 0, data: [
-            {id: "note", subFileCount: 3, ial: {updated: "20261210175634"}},
+            {id: "note", subFileCount: 3, ial: {created: "20261201120304", updated: "20261210175634"}},
             {id: "unknown", subFileCount: 0, ial: {}},
         ]})};
     });
     const docs = await api.docsInfo(["note", "unknown"]);
-    assert.deepEqual(docs.get("note"), {subFileCount: 3, mtime: new Date(2026, 11, 10, 17, 56, 34).getTime() / 1000});
+    assert.deepEqual(docs.get("note"), {
+        subFileCount: 3,
+        mtime: new Date(2026, 11, 10, 17, 56, 34).getTime() / 1000,
+        ctime: new Date(2026, 11, 1, 12, 3, 4).getTime() / 1000,
+    });
     assert.deepEqual(docs.get("unknown"), {subFileCount: 0, mtime: undefined});
+});
+
+test("notebook document metadata includes direct-child count and local timestamps", async () => {
+    const api = new KernelAPI(async (endpoint, options) => {
+        assert.equal(endpoint, "/api/block/getDocInfo");
+        assert.deepEqual(JSON.parse(options.body), {id: "box", notebook: "box"});
+        return {ok: true, json: async () => ({code: 0, data: {
+            id: "box", rootID: "box", name: "知识库", subFileCount: 2,
+            ial: {created: "20260102030405", updated: "20261210175634"},
+        }})};
+    });
+    assert.deepEqual(await api.docInfo("box", "box"), {
+        subFileCount: 2,
+        mtime: new Date(2026, 11, 10, 17, 56, 34).getTime() / 1000,
+        ctime: new Date(2026, 0, 2, 3, 4, 5).getTime() / 1000,
+    });
 });

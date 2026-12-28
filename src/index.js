@@ -99,7 +99,7 @@ export default class CardTreePlugin extends Plugin {
             false, () => this.store.followActiveTab);
         this.setting.addItem({
             title: "卡片页进入层级",
-            description: "设置点击普通文档后进入卡片页的最低层级。笔记本直属文档为第 1 层，低于设定层级时点击标题打开正文。开启思源“笔记本也可以是文档”后，笔记本根行仍进入卡片页，可点击顶栏名称或从节点菜单打开笔记本正文。默认第 1 层。",
+            description: "设置点击普通文档后进入卡片页的最低层级。笔记本直属文档为第 1 层，低于设定层级时点击标题打开正文。开启思源“启用顶层笔记本文档”后，笔记本根行仍进入卡片页，可点击顶栏名称或从节点菜单打开笔记本正文。默认第 1 层。",
             createActionElement: () => {
                 const select = document.createElement("select");
                 select.className = "b3-select";

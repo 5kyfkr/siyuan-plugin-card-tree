@@ -2,6 +2,20 @@ import {documentIdFromPath} from "./bookmark-input.js";
 
 const FOLDER_ATTRIBUTE = "custom-nn-folder";
 
+function documentTime(value) {
+    const stamp = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(value);
+    if (!stamp) return undefined;
+    const [year, month, day, hour, minute, second] = stamp.slice(1).map(Number);
+    return new Date(year, month - 1, day, hour, minute, second).getTime() / 1000;
+}
+
+function documentTimes(doc) {
+    return {
+        mtime: documentTime(doc?.ial?.updated),
+        ctime: documentTime(doc?.ial?.created),
+    };
+}
+
 export class KernelAPI {
     // Other plugins may install or remove request handlers after we load.
     constructor(fetcher = (...args) => globalThis.fetch(...args)) {
@@ -173,16 +187,19 @@ export class KernelAPI {
         return this.post("/api/block/getBlockInfo", {id}, signal);
     }
 
+    async docInfo(id, notebook, signal) {
+        const doc = await this.post("/api/block/getDocInfo", {id, notebook}, signal);
+        if (!doc) return null;
+        return {subFileCount: Number(doc.subFileCount) || 0, ...documentTimes(doc)};
+    }
+
     async docsInfo(ids, signal) {
         const docs = await this.post("/api/block/getDocsInfo", {ids, refCount: false, av: false}, signal);
         return new Map((docs || []).map(doc => {
-            const stamp = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(doc.ial?.updated);
-            let mtime;
-            if (stamp) {
-                const [year, month, day, hour, minute, second] = stamp.slice(1).map(Number);
-                mtime = new Date(year, month - 1, day, hour, minute, second).getTime() / 1000;
-            }
-            return [doc.id, {subFileCount: Number(doc.subFileCount) || 0, mtime}];
+            const times = documentTimes(doc);
+            const metadata = {subFileCount: Number(doc.subFileCount) || 0, mtime: times.mtime};
+            if (times.ctime !== undefined) metadata.ctime = times.ctime;
+            return [doc.id, metadata];
         }));
     }
 

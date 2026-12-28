@@ -2268,7 +2268,14 @@ export class CardTreeView {
         if (doc.unavailable) row.setAttribute("aria-disabled", "true");
         row.title = doc.locked ? doc.title + (doc.unavailable ? "（已锁定）" : "（已锁定，点击解锁）") : doc.title;
         if (doc.locked) row.setAttribute("aria-label", row.title);
-        if (doc.id && !doc.unavailable && !doc.locked) this.treeHoverPreview?.bind(row, doc);
+        const notebookDocument = window.siyuan?.config?.fileTree?.boxDocEnabled === true &&
+            (isNotebookRoot(doc) || isNotebookDocument(doc));
+        const hoverDoc = notebookDocument
+            ? {...doc, id: doc.id || doc.notebookId, notebookDocument: true}
+            : doc;
+        if ((doc.id || notebookDocument) && !doc.unavailable && !doc.locked) {
+            this.treeHoverPreview?.bind(row, hoverDoc);
+        }
         row.style.setProperty("--ct-depth", depth - 1);
         const tile = pinnedRoot && this.store.pinnedLayout === "tiles";
         const available = !doc.locked && !doc.unavailable;

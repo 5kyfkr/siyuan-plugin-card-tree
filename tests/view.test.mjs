@@ -1056,6 +1056,53 @@ test("notebook root click opens cards, while its document is available from the 
     assert.deepEqual(opened, [{id: "box", dock: false}, {id: "box", dock: false}]);
 });
 
+test("notebook roots show a hover preview when box documents are enabled", async t => {
+    const previews = [];
+    const metadataRequests = [];
+    const {store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]}, "tab", {}, {open() {}});
+    window.siyuan = {config: {fileTree: {boxDocEnabled: true}}};
+    await store.start();
+    store.api.preview = async target => {
+        previews.push(target);
+        return {content: "<p>笔记本正文</p>"};
+    };
+    store.api.docInfo = async (id, notebook) => {
+        metadataRequests.push([id, notebook]);
+        return {subFileCount: 1, mtime: 1798400000, ctime: 1795800000};
+    };
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const row = root.querySelector(".ct-notebook-tree .ct-tree-row");
+    row.dispatchEvent(new window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    await new Promise(setImmediate);
+    const hover = document.querySelector(".ct-tree-hover-card");
+    assert.ok(hover);
+    assert.equal(previews.length, 1);
+    assert.equal(previews[0].id, "box");
+    assert.equal(previews[0].notebookId, "box");
+    assert.equal(previews[0].notebookDocument, true);
+    assert.deepEqual(metadataRequests, [["box", "box"]]);
+    const date = value => {
+        const day = new Date(value * 1000);
+        return `${day.getFullYear()}/${String(day.getMonth() + 1).padStart(2, "0")}/${String(day.getDate()).padStart(2, "0")}`;
+    };
+    assert.equal(hover.querySelector(".ct-tree-hover-meta").textContent,
+        `1 篇子文档 · 更新于 ${date(1798400000)} · 创建于 ${date(1795800000)}`);
+    assert.match(hover.textContent, /知识库.*笔记本正文/s);
+});
+
+test("notebook roots do not show a hover preview when box documents are disabled", async t => {
+    const {store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]}, "tab", {}, {open() {}});
+    window.siyuan = {config: {fileTree: {boxDocEnabled: false}}};
+    await store.start();
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const row = root.querySelector(".ct-notebook-tree .ct-tree-row");
+    row.dispatchEvent(new window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    await new Promise(setImmediate);
+    assert.equal(document.querySelector(".ct-tree-hover-card"), null);
+});
+
 test("an empty notebook root has no document count or expand arrow", async t => {
     const {store, root} = mount(t, {"/": []});
     await store.start();
