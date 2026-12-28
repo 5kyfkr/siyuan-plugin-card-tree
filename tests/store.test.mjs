@@ -583,6 +583,21 @@ test("missing, unreadable and failed tab targets leave the previous automatic pa
     store.dispose();
 });
 
+test("locating the notebook document resolves to the notebook root card branch", async () => {
+    const api = tabFollowAPI();
+    api.blockInfo = async id => id === "box" ? {box: "box"} : null;
+    const store = new CardTreeStore(api);
+    await store.start();
+
+    const target = await store.locateDocument("box", "box", {treeOnly: true, followTab: true});
+
+    assert.equal(target.id, "box");
+    assert.equal(target.path, "/");
+    assert.equal(store.expanded.has("box:/"), true);
+    assert.deepEqual(store.branches.get("box:/").map(doc => doc.id), ["a", "b"]);
+    store.dispose();
+});
+
 test("a slower tab request cannot restore over the latest completed tab path", async () => {
     const api = tabFollowAPI();
     const store = new CardTreeStore(api);

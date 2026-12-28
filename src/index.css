@@ -541,6 +541,11 @@
 .ct-hover-preview { width: min(288px, calc(100vw - 48px)); margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--b3-tooltips-second-color); white-space: normal; }
 .ct-hover-preview-image { display: block; width: 100%; height: 110px; margin-bottom: 8px; object-fit: cover; border-radius: var(--b3-border-radius); }
 .ct-hover-preview-excerpt { margin: 0; font-size: 13px; font-weight: normal; line-height: 1.7; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 8; -webkit-box-orient: vertical; overflow: hidden; }
+.ct-tree-hover-card { position: fixed; z-index: 10000; width: 340px; max-width: calc(100vw - 24px); max-height: min(520px, calc(100vh - 16px)); overflow: auto; padding: 10px; border: 1px solid var(--b3-border-color); border-radius: 10px; color: var(--b3-theme-on-background); background: var(--b3-theme-background); box-shadow: 0 12px 32px rgb(0 0 0 / 22%); pointer-events: auto; }
+.ct-tree-hover-title { display: block; overflow: hidden; color: var(--b3-theme-on-background); font-size: 14px; line-height: 1.45; text-overflow: ellipsis; white-space: nowrap; }
+.ct-tree-hover-meta { margin-top: 4px; color: var(--b3-theme-on-surface); font-size: 12px; line-height: 1.5; overflow-wrap: anywhere; }
+.ct-tree-hover-image { display: block; width: 100%; max-height: 176px; margin-top: 10px; object-fit: cover; border-radius: 6px; }
+.ct-tree-hover-excerpt { margin: 10px 0 0; padding-top: 9px; border-top: 1px solid var(--b3-border-color); color: var(--b3-theme-on-background); font-size: 13px; line-height: 1.65; white-space: pre-line; overflow-wrap: anywhere; display: -webkit-box; -webkit-line-clamp: 9; -webkit-box-orient: vertical; overflow: hidden; }
 
 .ct-bookmark-add { flex: 0 0 26px; width: 26px; padding: 0; }
 .ct-workspace .ct-bookmark-add { min-width: 26px; }

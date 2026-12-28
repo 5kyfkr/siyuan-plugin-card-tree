@@ -756,7 +756,7 @@ export class CardTreeStore {
                     const notebook = this.notebooks.find(item => item.id === info?.box);
                     if (info?.rootID && notebook && info.path?.endsWith(".sy")) {
                         const bookmarkBlock = id !== info.rootID;
-                        return {id, notebookId: notebook.id, path: info.path, title: info.rootTitle || "未命名文档",
+                        return {id, rootID: info.rootID, notebookId: notebook.id, path: info.path, title: info.rootTitle || "未命名文档",
                             icon: bookmarkBlock ? "" : info.rootIcon, bookmarkBlock};
                     }
                 } catch (error) {
@@ -1177,7 +1177,42 @@ export class CardTreeStore {
         const targetNotebookId = info?.box || notebookId;
         const path = info?.path;
         const notebook = this.notebooks.find(item => item.id === targetNotebookId);
-        if (signal.aborted || !notebook || typeof path !== "string" || !path.endsWith(".sy")) return null;
+        if (signal.aborted || !notebook) return null;
+
+        // When "notebook as document" is enabled, the notebook ID is also the
+        // document ID. It has no .sy path and is represented by the notebook
+        // root row in this tree.
+        if (id === targetNotebookId) {
+            const rootPath = "/";
+            const rootKey = documentKey(targetNotebookId, rootPath);
+            await this.loadBranch(targetNotebookId, rootPath, "reload");
+            if (signal.aborted || !isCurrent()) return null;
+            const target = {
+                id: targetNotebookId,
+                notebookId: targetNotebookId,
+                path: rootPath,
+                title: notebook.name,
+                icon: notebook.icon,
+                subFileCount: this.branches.get(rootKey)?.length || 0,
+            };
+            const restore = followTab && this.restoreTreeAfterTabSwitch;
+            if (restore) {
+                for (const key of this.followTabExpanded) this.expanded.delete(key);
+                this.followTabExpanded.clear();
+                if (!this.expanded.has(rootKey)) this.followTabExpanded.add(rootKey);
+            } else this.preserveTreePath(targetNotebookId, rootPath);
+            this.expanded.add(rootKey);
+            if (treeOnly) {
+                this.treeSections.notebooks = true;
+                this.save();
+                this.emit({tree: true, treeSections: true});
+                return target;
+            }
+            await this.select(this.notebookSelection(notebook));
+            return target;
+        }
+
+        if (typeof path !== "string" || !path.endsWith(".sy")) return null;
 
         const ancestors = ancestorPaths(path);
         let siblings;

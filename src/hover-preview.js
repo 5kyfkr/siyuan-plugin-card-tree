@@ -5,6 +5,19 @@ const HOVER_DELAY = 250;
 const CACHE_LIMIT = 100;
 const CACHE_TTL = 60000;
 
+function hoverDate(value) {
+    if (value == null || value === "") return "";
+    const timestamp = Number(value);
+    if (Number.isFinite(timestamp) && timestamp > 0) {
+        const date = new Date(timestamp * 1000);
+        if (Number.isFinite(date.getTime())) {
+            return `${date.getFullYear()}/${String(date.getMonth() + 1).padStart(2, "0")}/${String(date.getDate()).padStart(2, "0")}`;
+        }
+    }
+    const date = /^(\d{4})[-/](\d{1,2})[-/](\d{1,2})/.exec(String(value).trim());
+    return date ? `${date[1]}/${date[2].padStart(2, "0")}/${date[3].padStart(2, "0")}` : "";
+}
+
 export class NativeTreeHoverPreview {
     constructor(api, eventBus, doc = globalThis.document) {
         this.api = api;
@@ -167,5 +180,207 @@ export class NativeTreeHoverPreview {
 
     destroy() {
         this.setEnabled(false);
+    }
+}
+
+export class CardTreeRowHoverPreview {
+    constructor(store, doc = globalThis.document) {
+        this.store = store;
+        this.document = doc;
+        this.active = null;
+        this.sequence = 0;
+        this.onScroll = event => {
+            if (event.target?.closest?.(".ct-tree-hover-card")) return;
+            this.reset();
+        };
+        this.onPointerDown = () => this.reset();
+        this.unsubscribe = store.subscribe(change => {
+            if (change.cards || change.tree || change.treeBranch || change.treeOrder || change.bookmarks || change.recent) this.reset();
+        });
+        doc.addEventListener("scroll", this.onScroll, true);
+        doc.addEventListener("pointerdown", this.onPointerDown, true);
+    }
+
+    bind(row, doc) {
+        if (!doc?.id || doc.locked || doc.unavailable) return;
+        row.addEventListener("pointerenter", event => {
+            if (event.pointerType && event.pointerType !== "mouse") return;
+            this.open(row, doc);
+        });
+        row.addEventListener("pointerleave", event => {
+            if (this.active?.row !== row || this.active.card?.contains(event.relatedTarget)) return;
+            this.deferClose(this.active);
+        });
+        row.addEventListener("click", () => {
+            if (this.active?.row === row) this.reset();
+        });
+    }
+
+    open(row, doc) {
+        this.reset();
+        const state = {
+            row, doc,
+            mode: row.closest?.(".ct-card") ? "card" : "tree",
+            key: this.store.previewKey(doc),
+            controller: new AbortController(),
+            token: ++this.sequence,
+        };
+        this.active = state;
+        state.timer = setTimeout(() => {
+            state.timer = null;
+            if (!this.isCurrent(state)) return;
+            state.card = this.document.createElement("aside");
+            state.card.className = "ct-tree-hover-card";
+            state.card.setAttribute("role", "tooltip");
+            state.card.dataset.previewToken = String(state.token);
+            state.card.addEventListener("pointerenter", () => clearTimeout(state.hideTimer));
+            state.card.addEventListener("pointerleave", event => {
+                if (state.row.contains(event.relatedTarget)) return;
+                this.deferClose(state);
+            });
+            this.render(state, this.store.previews.get(state.key));
+            this.document.body.append(state.card);
+            this.position(state);
+            const cached = this.store.previews.get(state.key);
+            if (!cached || cached.error) void this.load(state);
+        }, 250);
+    }
+
+    isCurrent(state) {
+        return this.active === state && state.row.isConnected && !state.controller.signal.aborted;
+    }
+
+    render(state, preview) {
+        const card = state.card;
+        if (!card) return;
+        card.replaceChildren();
+        const title = this.document.createElement("strong");
+        title.className = "ct-tree-hover-title";
+        title.textContent = state.doc.title || "未命名文档";
+        card.append(title);
+        const metadata = [];
+        if (Number(state.doc.subFileCount) > 0) metadata.push(`${Number(state.doc.subFileCount)} 篇子文档`);
+        const updated = hoverDate(state.doc.mtime) || hoverDate(state.doc.hMtime);
+        const created = hoverDate(state.doc.ctime) || hoverDate(state.doc.hCtime);
+        if (updated) metadata.push(`更新于 ${updated}`);
+        if (created) metadata.push(`创建于 ${created}`);
+        if (metadata.length) {
+            const line = this.document.createElement("div");
+            line.className = "ct-tree-hover-meta";
+            line.textContent = metadata.join(" · ");
+            card.append(line);
+        }
+
+        if (preview?.image) {
+            const image = this.document.createElement("img");
+            image.className = "ct-tree-hover-image";
+            image.alt = "";
+            image.src = preview.image;
+            image.addEventListener("error", () => {
+                if (!this.isCurrent(state)) return;
+                image.remove();
+                this.position(state);
+            }, {once: true});
+            card.append(image);
+        }
+        const excerpt = this.document.createElement("p");
+        excerpt.className = "ct-tree-hover-excerpt";
+        excerpt.textContent = !preview ? "正在读取正文摘要…" : preview.error ? "摘要暂时不可读取" :
+            preview.excerpt || "这篇笔记还没有正文";
+        card.append(excerpt);
+    }
+
+    async load(state) {
+        if (!this.isCurrent(state) || !state.card) return;
+        try {
+            const data = await this.store.api.preview(state.doc, state.controller.signal);
+            if (!this.isCurrent(state)) return;
+            const preview = extractPreview(data.content, this.document.defaultView.DOMParser);
+            this.store.previews.set(state.key, preview);
+            this.render(state, preview);
+        } catch (error) {
+            if (!this.isCurrent(state) || state.controller.signal.aborted) return;
+            const preview = {error: error.message || true};
+            this.store.previews.set(state.key, preview);
+            this.render(state, preview);
+        }
+        this.position(state);
+    }
+
+    position(state) {
+        if (!state.card?.isConnected) return;
+        const row = state.row.getBoundingClientRect();
+        const card = state.card;
+        const win = this.document.defaultView;
+        const maxWidth = Math.max(0, Math.min(340, win.innerWidth - 16));
+        const gap = 8;
+        const margin = 8;
+        const placeOutside = edge => {
+            const spaceRight = Math.max(0, win.innerWidth - edge.right - gap - margin);
+            const spaceLeft = Math.max(0, edge.left - gap - margin);
+            const placeRight = spaceRight >= maxWidth || (spaceLeft < maxWidth && spaceRight > spaceLeft);
+            const available = placeRight ? spaceRight : spaceLeft;
+            const width = Math.min(maxWidth, available);
+            card.style.width = `${width}px`;
+            const height = card.offsetHeight;
+            const left = placeRight ? edge.right + gap : edge.left - gap - width;
+            card.style.left = `${left}px`;
+            card.style.top = `${Math.max(margin, Math.min(row.top + (row.height - height) / 2, win.innerHeight - height - margin))}px`;
+        };
+        const workspace = state.row.closest?.(".ct-workspace");
+        if (workspace?.dataset?.host === "dock") {
+            placeOutside(workspace.getBoundingClientRect());
+            return;
+        }
+        if (state.mode === "card") {
+            const spaceRight = Math.max(0, win.innerWidth - row.right - gap - margin);
+            const spaceLeft = Math.max(0, row.left - gap - margin);
+            card.style.width = `${maxWidth}px`;
+            if (spaceRight >= maxWidth || spaceLeft >= maxWidth) {
+                const placeRight = spaceRight >= maxWidth || (spaceLeft < maxWidth && spaceRight > spaceLeft);
+                const height = card.offsetHeight;
+                card.style.left = `${placeRight ? row.right + gap : row.left - gap - maxWidth}px`;
+                card.style.top = `${Math.max(margin, Math.min(row.top + (row.height - height) / 2, win.innerHeight - height - margin))}px`;
+                return;
+            }
+            const height = card.offsetHeight;
+            const left = Math.max(margin, Math.min(row.left + (row.width - maxWidth) / 2, win.innerWidth - maxWidth - margin));
+            const spaceBelow = Math.max(0, win.innerHeight - row.bottom - gap - margin);
+            const spaceAbove = Math.max(0, row.top - gap - margin);
+            const placeBelow = spaceBelow >= height || spaceBelow >= spaceAbove;
+            const top = placeBelow ? row.bottom + gap : row.top - gap - height;
+            card.style.left = `${left}px`;
+            card.style.top = `${Math.max(margin, Math.min(top, win.innerHeight - height - margin))}px`;
+            return;
+        }
+        // Anchor tree previews to the sidebar edge so two-column pinned tiles
+        // never place the preview in the gutter between columns.
+        const pane = state.row.closest(".ct-tree-pane");
+        const edge = pane?.getBoundingClientRect() || row;
+        placeOutside(edge);
+    }
+
+    deferClose(state) {
+        clearTimeout(state.hideTimer);
+        state.hideTimer = setTimeout(() => {
+            if (this.active === state) this.reset();
+        }, 180);
+    }
+
+    reset() {
+        const state = this.active;
+        if (!state) return;
+        this.active = null;
+        clearTimeout(state.timer);
+        clearTimeout(state.hideTimer);
+        state.controller.abort();
+        state.card?.remove();
+    }
+
+    destroy() {
+        this.reset();
+        this.unsubscribe?.();
+        this.document.removeEventListener("scroll", this.onScroll, true);
+        this.document.removeEventListener("pointerdown", this.onPointerDown, true);
     }
 }

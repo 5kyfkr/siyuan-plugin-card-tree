@@ -1,9 +1,10 @@
-import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getAllEditor, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
+import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getAllEditor, getAllTabs, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
 import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
+import {documentTabTarget, documentTabTargets} from "./tab-bookmarks.js";
 
 const TAB_TYPE = "card-workspace";
 const DOCK_TYPE = "child-cards";
@@ -98,7 +99,7 @@ export default class CardTreePlugin extends Plugin {
             false, () => this.store.followActiveTab);
         this.setting.addItem({
             title: "卡片页进入层级",
-            description: "设置点击文档后进入卡片页的最低层级。笔记本直属文档为第 1 层，低于设定层级时点击标题打开正文，行首箭头仍用于展开文档树。默认第 1 层。",
+            description: "设置点击普通文档后进入卡片页的最低层级。笔记本直属文档为第 1 层，低于设定层级时点击标题打开正文。开启思源“笔记本也可以是文档”后，笔记本根行仍进入卡片页，可点击顶栏名称或从节点菜单打开笔记本正文。默认第 1 层。",
             createActionElement: () => {
                 const select = document.createElement("select");
                 select.className = "b3-select";
@@ -391,6 +392,109 @@ export default class CardTreePlugin extends Plugin {
         this.eventBus.on("opened-notebook", this.onSync);
         this.eventBus.on("closed-notebook", this.onSync);
         document.addEventListener("click", this.onNativeClick, true);
+        this.lastTabContextHeader = null;
+        this.onTabContextMenu = event => {
+            if (this.mobile) return;
+            // Remember which tab was right-clicked before SiYuan builds its menu.
+            this.lastTabContextHeader = event.target?.closest?.('[data-type="tab-header"]') || null;
+        };
+        window.addEventListener("contextmenu", this.onTabContextMenu, true);
+        this.onCommonMenuOpen = ({detail} = {}) => {
+            if (detail?.name !== "tab") return;
+            try {
+                this.addTabBookmarkMenu(detail.menu, this.lastTabContextHeader);
+            } catch (error) {
+                console.warn("[card-tree] Could not extend the tab menu", error);
+            }
+        };
+        this.eventBus.on("common-menu-open", this.onCommonMenuOpen);
+    }
+
+    addTabBookmarkMenu(menuElement, header) {
+        if (this.disposed || !menuElement) return;
+        const menu = window.siyuan?.menus?.menu;
+        if (!menu?.element || menu.element !== menuElement || typeof menu.addItem !== "function") return;
+        const tabs = getAllTabs?.("Editor") || [];
+        const tab = header?.isConnected ? tabs.find(item => item.id === header.dataset.id) : null;
+        const current = documentTabTarget(tab);
+        const all = documentTabTargets(tabs);
+        if (!all.length) return;
+        if (menuElement.querySelector('[data-id="card-tree-tab-bookmark-current"], [data-id="card-tree-tab-bookmark-all"]')) return;
+
+        const makeTargets = (documents, scope) => {
+            const items = this.store.bookmarkGroups.map(group => {
+                const missing = documents.some(doc => !group.docs.includes(doc.id));
+                return {
+                    id: `card-tree-tab-bookmark-${scope}-${group.id}`,
+                    icon: group.icon || "iconFolder",
+                    label: this.store.bookmarkPathTitle(group.id).replaceAll("&", "&amp;").replaceAll("<", "&lt;").replaceAll(">", "&gt;"),
+                    disabled: !missing,
+                    click: () => this.addTabDocumentsToBookmark(group.id, documents),
+                };
+            });
+            if (items.length) items.push({type: "separator"});
+            items.push({
+                id: `card-tree-tab-bookmark-create-${scope}`,
+                label: "新建书签组并添加…",
+                icon: "iconAdd",
+                click: () => this.createBookmarkGroupForTabs(documents),
+            });
+            return items;
+        };
+        menu.addItem({type: "separator", id: "card-tree-tab-bookmark-divider"});
+        if (current) {
+            menu.addItem({
+                id: "card-tree-tab-bookmark-current",
+                label: "添加到书签",
+                icon: "iconBookmark",
+                submenu: makeTargets([current], "current"),
+            });
+        }
+        menu.addItem({
+            id: "card-tree-tab-bookmark-all",
+            label: "全部添加到书签",
+            icon: "iconBookmark",
+            submenu: makeTargets(all, "all"),
+        });
+    }
+
+    async addTabDocumentsToBookmark(groupId, documents) {
+        try {
+            this.storeStartPromise ||= this.store.start();
+            await this.storeStartPromise;
+            if (this.disposed) return;
+            const group = this.store.bookmarkGroup(groupId);
+            if (!group) throw new Error("这个书签组已不存在，请重新打开页签菜单");
+            const added = this.store.addBookmarks(groupId, documents.map(doc => doc.id));
+            if (!this.store.treeSections.bookmarks) this.store.toggleTreeSection("bookmarks");
+            showMessage(added ? `已添加 ${added} 篇文档到书签组` : "这些文档已在此书签组中", 2500, "info");
+        } catch (error) {
+            if (!this.disposed) showMessage("添加到插件书签失败：" + error.message, 4000, "error");
+        }
+    }
+
+    createBookmarkGroupForTabs(documents) {
+        openInputDialog({
+            title: "新建书签组并添加文档",
+            placeholder: "输入书签组名称",
+            confirmText: "创建并添加",
+            onConfirm: async (value, dialog) => {
+                const name = String(value || "").trim();
+                if (!name || this.disposed) return;
+                try {
+                    this.storeStartPromise ||= this.store.start();
+                    await this.storeStartPromise;
+                    if (this.disposed) return;
+                    const group = this.store.createBookmarkGroup(name);
+                    const added = this.store.addBookmarks(group.id, documents.map(doc => doc.id));
+                    if (!this.store.treeSections.bookmarks) this.store.toggleTreeSection("bookmarks");
+                    dialog.destroy();
+                    showMessage(`已创建书签组并添加 ${added} 篇文档`, 2500, "info");
+                } catch (error) {
+                    if (!this.disposed) showMessage("创建书签组失败：" + error.message, 4000, "error");
+                }
+            },
+        });
     }
 
     onLayoutReady() {
@@ -971,6 +1075,8 @@ export default class CardTreePlugin extends Plugin {
             this.pinsSocket = null;
         }
         document.removeEventListener("click", this.onNativeClick, true);
+        if (this.onTabContextMenu) window.removeEventListener("contextmenu", this.onTabContextMenu, true);
+        if (this.onCommonMenuOpen) this.eventBus.off("common-menu-open", this.onCommonMenuOpen);
         if (this.onWS) this.eventBus.off("ws-main", this.onWS);
         if (this.onBlockMenu) this.eventBus.off("click-blockicon", this.onBlockMenu);
         if (this.onDocumentMenu) this.eventBus.off("click-editortitleicon", this.onDocumentMenu);

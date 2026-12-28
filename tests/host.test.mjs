@@ -10,6 +10,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     const calls = {docks: [], tabs: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], menus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
     let allEditors = [];
+    let allTabs = [];
     let storedSettings = settings;
     class EventBus {
         listeners = new Map();
@@ -62,6 +63,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         getFrontend: () => frontend,
         getActiveEditor: () => activeEditor,
         getAllEditor: () => allEditors,
+        getAllTabs: () => allTabs,
         openInputDialog: options => calls.inputDialogs.push(options),
         openEmoji: options => calls.emojiPickers.push(options),
         confirm: (...args) => calls.confirmations.push(args),
@@ -100,8 +102,72 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     await plugin.onload();
     plugin.store.start = () => {};
     return {plugin, calls, dom, setFetch: fetch => { context.fetch = fetch; }, setActiveEditor: value => { activeEditor = value; },
-        setAllEditors: value => { allEditors = value; }, setStoredSettings: value => { storedSettings = value; }};
+        setAllEditors: value => { allEditors = value; }, setAllTabs: value => { allTabs = value; },
+        setStoredSettings: value => { storedSettings = value; }};
 }
+
+test("tab bookmark actions are added before SiYuan positions its native menu", async t => {
+    const {plugin, dom, setAllTabs} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    let currentMenu;
+    let popupItems = [];
+    const makeMenu = () => {
+        const element = dom.window.document.createElement("div");
+        element.id = "commonMenu";
+        element.dataset.name = "tab";
+        element.classList.add("fn__none");
+        const menu = {
+            element,
+            items: [],
+            addItem(item) {
+                this.items.push(item);
+                const node = dom.window.document.createElement("div");
+                node.dataset.id = item.id;
+                this.element.append(node);
+            },
+            popup() {
+                // SiYuan emits this before measuring and revealing the menu.
+                plugin.eventBus.emit("common-menu-open", {menu: element, name: "tab", from: null, mode: "popup"});
+                popupItems = this.items.map(item => item.id);
+                this.element.classList.remove("fn__none");
+            },
+        };
+        dom.window.siyuan = {menus: {menu}};
+        return menu;
+    };
+    // The real app registers this native listener separately from the plugin.
+    dom.window.document.addEventListener("contextmenu", event => {
+        const header = event.target?.closest?.('[data-type="tab-header"]');
+        if (header) {
+            currentMenu = makeMenu();
+            currentMenu.popup();
+            event.stopPropagation();
+        }
+    });
+    const editorTab = {
+        id: "editor-tab", title: "文档页签",
+        headElement: {dataset: {initdata: JSON.stringify({instance: "Editor", rootId: "doc-a", notebookId: "book-a"})}},
+    };
+    setAllTabs([editorTab]);
+    const editorHeader = dom.window.document.createElement("li");
+    editorHeader.dataset.type = "tab-header";
+    editorHeader.dataset.id = editorTab.id;
+    dom.window.document.body.append(editorHeader);
+    editorHeader.dispatchEvent(new dom.window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}));
+    assert.deepEqual(popupItems, ["card-tree-tab-bookmark-divider", "card-tree-tab-bookmark-current", "card-tree-tab-bookmark-all"]);
+    assert.ok(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-current"));
+    assert.ok(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-all"));
+    assert.equal(currentMenu.element.classList.contains("fn__none"), false);
+
+    const pluginHeader = dom.window.document.createElement("li");
+    pluginHeader.dataset.type = "tab-header";
+    pluginHeader.dataset.id = "plugin-tab";
+    dom.window.document.body.append(pluginHeader);
+    pluginHeader.dispatchEvent(new dom.window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}));
+    assert.deepEqual(popupItems, ["card-tree-tab-bookmark-divider", "card-tree-tab-bookmark-all"]);
+    assert.equal(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-current"), false);
+    assert.ok(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-all"));
+});
 
 test("mobile clients open a workspace and documents without calling the desktop tab API", async t => {
     for (const frontend of ["mobile", "browser-mobile"]) {

@@ -2,6 +2,7 @@ import {canDropBookmark, clipboardBookmarkId, draggedBookmarks} from "./bookmark
 import {CARD_GROUP_LABELS, dateCardGroup, isDateGrouping} from "./card-grouping.js";
 import {documentKey, documentUpdateTime, parentPath} from "./content.js";
 import {menuIcon} from "./menu-icons.js";
+import {CardTreeRowHoverPreview} from "./hover-preview.js";
 import {showCombinedMenu} from "./native-menu.js";
 import {overlayScrollbar} from "./scrollbar.js";
 import {BOOKMARK_COLORS, CUSTOM_TREE_SORT_MODE, RECENT_DOC_LABELS} from "./store.js";
@@ -10,6 +11,8 @@ const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 const CARD_PAGE_SIZE = 40;
 const contextIcons = {
     "create-child": "file-plus", "create-folder": "folder-plus", "open-folder-doc": "file-text",
+    "open-notebook-document": "file-text",
+    "bookmark-open-all": "arrow-square-out",
     "bookmark-add": "bookmark-simple", "bookmark-remove": "folder-minus", "bookmark-create": "folder-plus",
     "bookmark-icon": "smiley", "bookmark-rename": "pencil-simple", "bookmark-move": "arrow-square-out", "bookmark-add-current": "bookmark-simple",
     "bookmark-add-document": "file-plus", "bookmark-add-clipboard": "clipboard",
@@ -105,6 +108,18 @@ function documentIcon(doc, fallbackName = doc.path === "/" ? "iconFilesRoot" : "
     return image;
 }
 
+function isNotebookDocument(doc) {
+    return Boolean(doc?.notebookId && doc.id && doc.id === doc.notebookId);
+}
+
+function isNotebookRoot(doc) {
+    return Boolean(doc?.notebookId && !doc.id && doc.path === "/");
+}
+
+function treeDocumentPath(doc) {
+    return isNotebookDocument(doc) || isNotebookRoot(doc) ? "/" : (doc.path || `/${doc.id}.sy`);
+}
+
 function button(label, className = "ct-button", iconName) {
     const node = element("button", className);
     node.type = "button";
@@ -123,6 +138,7 @@ export class CardTreeView {
         this.query = "";
         this.limit = CARD_PAGE_SIZE;
         this.mobile = mobile;
+        this.treeHoverPreview = mobile ? null : new CardTreeRowHoverPreview(store);
         this.dock = host === "dock";
         this.compact = false;
         this.compactLayout = false;
@@ -156,6 +172,7 @@ export class CardTreeView {
                         <button type="button" class="ct-mobile-option ct-create-document" hidden>${menuIcon("file-plus")}<span>新建文档</span><small></small></button>
                         <button type="button" class="ct-mobile-option ct-create-folder" hidden>${menuIcon("folder-plus")}新建文件夹文档</button>
                         <button type="button" class="ct-mobile-option ct-add-bookmark-document" hidden>${menuIcon("file-plus")}添加文档</button>
+                        <button type="button" class="ct-mobile-option ct-open-bookmark-group" hidden>${menuIcon("arrow-square-out")}打开组内全部页面</button>
                         <button type="button" class="ct-mobile-option ct-locate-current-mobile">${menuIcon("crosshair")}定位当前文档</button>
                         <button type="button" class="ct-mobile-option ct-expand-workspace">${menuIcon("arrow-square-out")}在工作台打开</button>
                         <div class="ct-tree-options" hidden>
@@ -661,11 +678,18 @@ export class CardTreeView {
         command(".ct-collapse-tree", () => this.store.collapseTree());
         command(".ct-expand-sections", () => this.store.expandTreeSections());
         command(".ct-add-bookmark-document", () => this.searchBookmarkDocument(this.bookmarkGroupId));
+        command(".ct-open-bookmark-group", () => this.openBookmarkGroupDocuments(this.bookmarkGroupId));
         command(".ct-create-notebook", () => this.actions.createNotebook?.());
         command(".ct-create-encrypted-notebook", () => this.actions.createEncryptedNotebook?.());
         command(".ct-rebuild-index", () => this.actions.rebuildIndex?.());
         this.mobileTitle.addEventListener("click", () => {
-            if (this.mobileTitle.hasAttribute("role")) this.actions.open(this.store.selection.id, this.dock);
+            if (!this.mobileTitle.hasAttribute("role")) return;
+            const selection = this.store.selection;
+            const notebookDocumentEnabled = window.siyuan?.config?.fileTree?.boxDocEnabled === true;
+            if (selection?.id) this.actions.open(selection.id, this.dock);
+            else if (notebookDocumentEnabled && selection?.notebookId && selection.path === "/") {
+                this.actions.open(selection.notebookId, this.dock);
+            }
         });
         this.mobileTitle.addEventListener("keydown", event => {
             if (this.mobileTitle.hasAttribute("role") && ["Enter", " "].includes(event.key)) {
@@ -734,6 +758,7 @@ export class CardTreeView {
         panel.querySelector(".ct-tree-options").hidden = !inTree;
         panel.querySelector(".ct-card-options").hidden = inTree;
         panel.querySelector(".ct-add-bookmark-document").hidden = inTree || !group;
+        panel.querySelector(".ct-open-bookmark-group").hidden = inTree || !group;
         this.locateCurrent.hidden = !this.actions.locate || (this.narrowView && !inTree);
         this.locateMobile.hidden = !this.actions.locate || !this.narrowView || inTree;
         this.expandWorkspace.hidden = inTree || !this.dock;
@@ -927,10 +952,12 @@ export class CardTreeView {
         if (action === "card-color") {
             if (doc.bookmarkReference) this.store.setBookmarkColor(doc.bookmarkReference, doc.id, color);
             else this.store.setDocumentColor(doc.id, color);
-        } else if (action.startsWith("bookmark-")) this.run(() => this.handleBookmarkAction(action, doc));
+        } else if (action === "bookmark-open-all") this.run(() => this.openBookmarkGroupDocuments(doc.id));
+        else if (action.startsWith("bookmark-")) this.run(() => this.handleBookmarkAction(action, doc));
         else if (action === "pin" || action === "unpin") this.actions.pin?.(doc, action === "pin");
         else if (action === "create-child" || action === "create-folder") this.run(() => this.createChild(doc, trigger, action === "create-folder"));
         else if (action === "open-folder-doc") this.actions.open(doc.id, this.dock);
+        else if (action === "open-notebook-document") this.actions.open(doc.notebookId, this.dock);
         else if (action === "rename") this.actions.rename?.(doc);
         else if (action === "delete") this.actions.delete?.(doc);
         else if (action === "rebuild-index") this.run(() => this.actions.rebuildIndex?.());
@@ -969,7 +996,7 @@ export class CardTreeView {
             item.submenu = hasTargets;
             item.disabled = move && !hasTargets;
         };
-        const ordinaryDocument = !background && doc.id && doc.id !== doc.notebookId && !doc.unavailable;
+        const ordinaryDocument = !background && doc.id && !isNotebookDocument(doc) && !doc.unavailable;
         if (doc.bookmarkReference || (ordinaryDocument && !doc.bookmarkGroup && !doc.bookmarkBlock)) {
             appendItem("card-color");
         }
@@ -978,6 +1005,7 @@ export class CardTreeView {
             appendItem("bookmark-remove", "移除书签");
         }
         if (doc.bookmarkGroup) {
+            appendItem("bookmark-open-all", "打开组内全部页面");
             appendItem("bookmark-create", "新建子书签组");
             appendItem("bookmark-rename", "重命名");
             if (this.actions.pickBookmarkIcon) appendItem("bookmark-icon", "设置图标…");
@@ -1007,6 +1035,10 @@ export class CardTreeView {
             }
             if (!background && doc.path === "/" && !doc.unavailable && !readOnly && this.actions.createNotebook) {
                 appendItem("create-notebook", "新建笔记本");
+            }
+            if (!background && (isNotebookRoot(doc) || isNotebookDocument(doc)) &&
+                window.siyuan?.config?.fileTree?.boxDocEnabled && this.actions.open) {
+                appendItem("open-notebook-document", "打开笔记本正文");
             }
             if (!background && !doc.unavailable && this.actions.nativeMenu) {
                 appendItem("native-menu", doc.id ? "思源原生菜单…" : "笔记本管理菜单…");
@@ -1254,16 +1286,9 @@ export class CardTreeView {
     }
 
     async selectTreeDoc(doc) {
-        const boxDocEnabled = window.siyuan?.config?.fileTree?.boxDocEnabled === true;
-        if (boxDocEnabled && !doc.id && doc.path === "/" && doc.notebookId) {
-            this.actions.open(doc.notebookId, this.dock);
-            return;
-        }
-        if (doc.id === doc.notebookId) {
+        if (isNotebookRoot(doc) || isNotebookDocument(doc)) {
             const notebook = this.store.notebooks.find(item => item.id === doc.notebookId);
-            if (boxDocEnabled) {
-                this.actions.open(doc.id, this.dock);
-            } else if (notebook) await this.store.select(this.store.notebookSelection(notebook));
+            if (notebook) await this.store.select(this.store.notebookSelection(notebook));
             return;
         }
         const depth = (doc.path || `/${doc.id}.sy`).split("/").filter(Boolean).length;
@@ -1516,6 +1541,28 @@ export class CardTreeView {
         }
     }
 
+    async openBookmarkGroupDocuments(groupId) {
+        const groupIds = this.store.bookmarkDescendants(groupId);
+        const bookmarkIds = [...groupIds]
+            .flatMap(id => this.store.bookmarkGroup(id)?.docs || [])
+            .filter(Boolean);
+        if (!bookmarkIds.length) {
+            this.actions.notice?.("书签组内没有可打开的页面");
+            return;
+        }
+        const group = {id: groupId, docs: [...new Set(bookmarkIds)]};
+        const items = await this.store.loadBookmarkItems(group, this.store.controller.signal);
+        const documentIds = [...new Set(items
+            .filter(item => !item.unavailable)
+            .map(item => item.rootID || (!item.bookmarkBlock ? item.id : ""))
+            .filter(Boolean))];
+        if (!documentIds.length) {
+            this.actions.notice?.("书签组内没有可打开的页面");
+            return;
+        }
+        documentIds.forEach(id => this.actions.open(id, this.dock));
+    }
+
     cancelBookmarkNavigation() {
         this.bookmarkNavigation?.abort();
         this.bookmarkNavigation = null;
@@ -1701,10 +1748,12 @@ export class CardTreeView {
         const roots = window.siyuan?.config?.fileTree?.showLockedNotebooks === true
             ? this.store.notebookRoots : this.store.notebooks;
         for (const notebook of roots) {
+            const rootKey = documentKey(notebook.id, "/");
+            const rootBranch = this.store.branches.get(rootKey);
             this.tree.append(this.treeNode({
                 notebookId: notebook.id, path: "/", id: "", title: notebook.name, icon: notebook.icon,
                 locked: notebook.locked, unavailable: notebook.locked && window.siyuan.config.readonly,
-                subFileCount: notebook.locked ? 0 : notebook.subFileCount || 1,
+                subFileCount: notebook.locked ? 0 : rootBranch ? rootBranch.length : 0,
             }, 1));
         }
         this.renderClosedNotebooks();
@@ -1897,7 +1946,7 @@ export class CardTreeView {
         handle.tabIndex = 0;
         handle.setAttribute("role", "separator");
         handle.setAttribute("aria-orientation", "vertical");
-        handle.title = "拖动调整侧栏宽度，双击恢复默认。也可用左右方向键调整";
+        handle.title = "拖动调整侧栏宽度。可用左右方向键调整，Home 恢复默认";
         this.treePane.append(handle);
         let manual;
         let drag;
@@ -1931,7 +1980,6 @@ export class CardTreeView {
             drag = undefined;
             this.root.classList.remove("ct-arke-resizing");
         });
-        handle.addEventListener("dblclick", () => { manual = undefined; update(); });
         handle.addEventListener("keydown", event => {
             if (!["ArrowLeft", "ArrowRight", "Home"].includes(event.key)) return;
             event.preventDefault();
@@ -2187,7 +2235,7 @@ export class CardTreeView {
     }
 
     treeNode(doc, depth, pinnedRoot, reorderParentKey) {
-        const path = doc.id === doc.notebookId ? "/" : (doc.path || `/${doc.id}.sy`);
+        const path = treeDocumentPath(doc);
         const key = documentKey(doc.notebookId, path);
         const selected = !this.bookmarkGroupId && this.store.selection &&
             documentKey(this.store.selection.notebookId, this.store.selection.path) === key;
@@ -2220,10 +2268,12 @@ export class CardTreeView {
         if (doc.unavailable) row.setAttribute("aria-disabled", "true");
         row.title = doc.locked ? doc.title + (doc.unavailable ? "（已锁定）" : "（已锁定，点击解锁）") : doc.title;
         if (doc.locked) row.setAttribute("aria-label", row.title);
+        if (doc.id && !doc.unavailable && !doc.locked) this.treeHoverPreview?.bind(row, doc);
         row.style.setProperty("--ct-depth", depth - 1);
         const tile = pinnedRoot && this.store.pinnedLayout === "tiles";
         const available = !doc.locked && !doc.unavailable;
-        const hasChildren = !tile && available && (path === "/" || doc.subFileCount > 0);
+        const branchLoaded = this.store.branches.has(key);
+        const hasChildren = !tile && available && (doc.subFileCount > 0 || (path === "/" && !branchLoaded));
         if (hasChildren) {
             const toggle = button("展开", "ct-tree-arrow", "iconRight");
             toggle.tabIndex = -1;
@@ -2258,7 +2308,6 @@ export class CardTreeView {
             else this.run(() => this.selectTreeDoc(doc));
         };
         row.addEventListener("click", activate);
-        if (!pinnedRoot) row.addEventListener("dblclick", () => { if (doc.id) this.actions.open(doc.id, this.dock); });
         row.addEventListener("keydown", event => {
             if (event.target !== row) return;
             if (event.key === "Enter" || event.key === " ") {
@@ -2300,7 +2349,14 @@ export class CardTreeView {
         if (notebook) {
             const notebookSelection = this.store.notebookSelection(notebook);
             this.setContextTitle(notebookButton, notebook.name, notebookSelection);
-            notebookButton.addEventListener("click", () => this.store.select(notebookSelection, {returning: true}));
+            const notebookDocumentEnabled = window.siyuan?.config?.fileTree?.boxDocEnabled === true;
+            if (notebookDocumentEnabled && !selection?.id && selection?.path === "/") {
+                notebookButton.title = `打开笔记本正文：${notebook.name}`;
+                notebookButton.setAttribute("aria-label", notebookButton.title);
+                notebookButton.addEventListener("click", () => this.actions.open(notebook.id, this.dock));
+            } else {
+                notebookButton.addEventListener("click", () => this.store.select(notebookSelection, {returning: true}));
+            }
         } else notebookButton.disabled = true;
         let current = notebookButton;
         let ancestors;
@@ -2376,11 +2432,13 @@ export class CardTreeView {
         this.mobileParent.textContent = parent || "";
         this.mobileParent.title = parent || "";
         this.mobileParent.hidden = this.treeVisible || !parent;
-        const canOpen = !this.treeVisible && !group && selection?.id;
+        const notebookDocumentEnabled = window.siyuan?.config?.fileTree?.boxDocEnabled === true;
+        const notebookRoot = notebookDocumentEnabled && selection?.notebookId && !selection.id && selection.path === "/";
+        const canOpen = !this.treeVisible && !group && (selection?.id || notebookRoot);
         if (canOpen) {
             this.mobileTitle.setAttribute("role", "button");
-            this.mobileTitle.setAttribute("aria-label", "打开笔记：" + title);
-            this.mobileTitle.title = "打开正文 · " + this.store.hPathFromDocuments(selection);
+            this.mobileTitle.setAttribute("aria-label", notebookRoot ? `打开笔记本正文：${title}` : "打开笔记：" + title);
+            this.mobileTitle.title = notebookRoot ? `打开笔记本正文：${title}` : "打开正文 · " + this.store.hPathFromDocuments(selection);
         } else {
             this.mobileTitle.removeAttribute("role");
             this.mobileTitle.removeAttribute("aria-label");
@@ -2752,6 +2810,9 @@ export class CardTreeView {
         pin.hidden = !this.pinnedDocIds.has(doc.id) || Boolean(doc.bookmarkReference);
         pin.append(icon("iconPin"));
         article.append(main, retry, footer, pin);
+        if (this.dock && this.treeHoverPreview && doc.id && !doc.bookmarkGroup && !doc.unavailable && !doc.locked) {
+            this.treeHoverPreview.bind(article, doc);
+        }
         this.cardNodes.set(key, {doc, article, excerpt, cover, retry, pin, bookmarkPin});
         this.updatePreview(key);
         return article;
@@ -2807,6 +2868,7 @@ export class CardTreeView {
 
     destroy() {
         this.destroyed = true;
+        this.treeHoverPreview?.destroy();
         this.clearReorderDrag();
         this.navigationAnimation?.cancel();
         for (const animation of this.sectionAnimations.values()) animation.cancel();

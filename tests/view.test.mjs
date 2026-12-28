@@ -1031,17 +1031,50 @@ test("notebook root and cover have different native targets, blocks and empty sp
     assert.equal(requests.length, 2);
 });
 
-test("a notebook row opens its root document when box-document mode is enabled", async t => {
+test("notebook root click opens cards, while its document is available from the menu and top bar", async t => {
     const opened = [];
-    const {view, store, root} = mount(t, {"/": []}, "tab", {}, {
+    const {view, store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]}, "tab", {}, {
         open(id, dock) { opened.push({id, dock}); },
     });
     window.siyuan = {config: {fileTree: {boxDocEnabled: true}}};
     await store.start();
-    const row = root.querySelector(".ct-notebook-tree .ct-tree-row");
+    let row = root.querySelector(".ct-notebook-tree .ct-tree-row");
     row.querySelector(".ct-tree-arrow").click();
+    await new Promise(setImmediate);
+    row = root.querySelector(".ct-notebook-tree .ct-tree-row");
+    row.dispatchEvent(new window.MouseEvent("dblclick", {bubbles: true}));
     assert.deepEqual(opened, []);
     row.click();
+    assert.deepEqual(opened, []);
+    assert.equal(store.selection.path, "/");
+    const notebookCrumb = root.querySelector(".ct-notebook-crumb");
+    assert.equal(notebookCrumb.title, "打开笔记本正文：知识库");
+    notebookCrumb.click();
+    assert.deepEqual(opened, [{id: "box", dock: false}]);
+    row.querySelector(".ct-tree-menu").click();
+    view.contextMenu.querySelector('[data-menu-action="open-notebook-document"]').click();
+    assert.deepEqual(opened, [{id: "box", dock: false}, {id: "box", dock: false}]);
+});
+
+test("an empty notebook root has no document count or expand arrow", async t => {
+    const {store, root} = mount(t, {"/": []});
+    await store.start();
+    const row = root.querySelector('[data-tree-key="box:/"]');
+    assert.equal(row.querySelector(".ct-tree-count"), null);
+    assert.equal(row.querySelector(".ct-tree-arrow"), null);
+});
+
+test("the narrow root-card title opens its notebook document", async t => {
+    const opened = [];
+    const {store, root} = mount(t, {"/": [doc("a", "/a.sy", "A")]}, "mobile", {}, {
+        open(id, dock) { opened.push({id, dock}); },
+    });
+    window.siyuan = {config: {fileTree: {boxDocEnabled: true}}};
+    await store.start();
+    const title = root.querySelector(".ct-mobile-title");
+    assert.equal(title.getAttribute("role"), "button");
+    assert.equal(title.getAttribute("aria-label"), "打开笔记本正文：知识库");
+    title.click();
     assert.deepEqual(opened, [{id: "box", dock: false}]);
 });
 
@@ -1143,6 +1176,31 @@ test("card modification dates show a compact date and keep the full time accessi
     assert.match(date("old").getAttribute("aria-label"), /17:09/);
     assert.equal(date("old").dateTime, previousYear.toISOString());
     assert.equal(date("missing").textContent, "");
+});
+
+test("sidebar document cards bind the hover preview and close it after the pointer leaves", async t => {
+    const {store, root} = mount(t, {"/": [doc("a", "/a.sy", "Alpha")]}, "dock");
+    await store.start();
+    const card = root.querySelector('.ct-card[data-doc-id="a"]');
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    card.dispatchEvent(new window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    const hover = document.querySelector(".ct-tree-hover-card");
+    assert.ok(hover);
+    assert.match(hover.textContent, /Alpha/);
+    card.dispatchEvent(new window.Event("pointerleave"));
+    t.mock.timers.tick(180);
+    assert.equal(document.querySelector(".ct-tree-hover-card"), null);
+});
+
+test("tab document cards do not bind the hover preview", async t => {
+    const {store, root} = mount(t, {"/": [doc("a", "/a.sy", "Alpha")]}, "tab");
+    await store.start();
+    const card = root.querySelector('.ct-card[data-doc-id="a"]');
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    card.dispatchEvent(new window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    assert.equal(document.querySelector(".ct-tree-hover-card"), null);
 });
 
 test("the desktop timeline groups cards by the local update day and preserves the previous sort and filter", async t => {

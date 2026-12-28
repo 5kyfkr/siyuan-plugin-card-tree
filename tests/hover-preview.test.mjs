@@ -1,7 +1,7 @@
 import test from "node:test";
 import assert from "node:assert/strict";
 import {JSDOM} from "jsdom";
-import {NativeTreeHoverPreview} from "../src/hover-preview.js";
+import {CardTreeRowHoverPreview, NativeTreeHoverPreview} from "../src/hover-preview.js";
 import {nativeTreeDocument} from "../src/native-tree.js";
 
 function harness(t) {
@@ -210,4 +210,200 @@ test("tree scrolling cancels pending content and positioning respects native win
     h.document.querySelector(".sy__file").dispatchEvent(new h.document.defaultView.Event("scroll"));
     assert.equal(request.signal.aborted, true);
     assert.equal(h.tooltip.querySelector(".ct-hover-preview"), null);
+});
+
+test("card tree hover shows safe document details and cancels when leaving the tree", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const dom = new JSDOM("<!doctype html><body><div class='ct-tree-pane'><ul class='ct-pinned-tiles'><li><div class='ct-tree-row'></div></li><li><div class='ct-tree-row'></div></li></ul></div></body>");
+    const {document} = dom.window;
+    const requests = [];
+    const listeners = new Set();
+    const store = {
+        previews: new Map(),
+        previewKey: doc => `${doc.notebookId}:${doc.id}:${doc.mtime}`,
+        api: {preview(doc, signal) {
+            return new Promise((resolve, reject) => requests.push({doc, signal, resolve, reject}));
+        }},
+        subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); },
+    };
+    const row = document.querySelectorAll(".ct-tree-row")[1];
+    const pane = document.querySelector(".ct-tree-pane");
+    pane.getBoundingClientRect = () => ({left: 12, right: 240, top: 0, bottom: 640, width: 228, height: 640});
+    row.getBoundingClientRect = () => ({left: 128, right: 232, top: 40, bottom: 74, width: 104, height: 34});
+    const doc = {id: "doc-a", notebookId: "book-a", title: "标题 A", mtime: "1798400000", ctime: "1795800000", subFileCount: 3};
+    const preview = new CardTreeRowHoverPreview(store, document);
+    preview.bind(row, doc);
+    row.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    assert.equal(document.querySelectorAll(".ct-tree-hover-card").length, 1);
+    const request = requests[0];
+    request.resolve({content: '<p>正文摘要</p><script>window.compromised = true</script><img src="https://example.com/x.png"><img src="assets/cover.png">'});
+    await new Promise(resolve => setImmediate(resolve));
+    const card = document.querySelector(".ct-tree-hover-card");
+    assert.equal(card.style.left, "248px", "the preview sits beyond the sidebar edge, outside both tile columns");
+    assert.match(card.textContent, /标题 A.*正文摘要/s);
+    assert.doesNotMatch(card.textContent, /笔记本 A|父级/);
+    const date = value => {
+        const day = new Date(Number(value) * 1000);
+        return `${day.getFullYear()}/${String(day.getMonth() + 1).padStart(2, "0")}/${String(day.getDate()).padStart(2, "0")}`;
+    };
+    assert.equal(card.querySelector(".ct-tree-hover-meta").textContent,
+        `3 篇子文档 · 更新于 ${date(doc.mtime)} · 创建于 ${date(doc.ctime)}`);
+    assert.doesNotMatch(card.querySelector(".ct-tree-hover-meta").textContent, /\d{1,2}:\d{2}/);
+    assert.equal(card.querySelector("script"), null);
+    assert.equal(card.querySelectorAll("img").length, 1);
+    assert.equal(card.querySelector("img").getAttribute("src"), "/assets/cover.png");
+    document.dispatchEvent(new dom.window.Event("scroll", {bubbles: true}));
+    assert.equal(document.querySelector(".ct-tree-hover-card"), null);
+    preview.destroy();
+    dom.window.close();
+});
+
+test("card tree hover aborts an in-flight preview when navigation changes", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const dom = new JSDOM("<!doctype html><body><div class='ct-tree-row'></div></body>");
+    const {document} = dom.window;
+    const requests = [];
+    const store = {
+        previews: new Map(),
+        previewKey: doc => `${doc.notebookId}:${doc.id}:${doc.mtime}`,
+        api: {preview(doc, signal) {
+            return new Promise((resolve, reject) => requests.push({doc, signal, resolve, reject}));
+        }},
+        subscribe() { return () => {}; },
+    };
+    const row = document.querySelector(".ct-tree-row");
+    const preview = new CardTreeRowHoverPreview(store, document);
+    preview.bind(row, {id: "doc-a", notebookId: "book-a", title: "标题 A"});
+    row.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    assert.equal(requests.length, 1);
+    preview.reset();
+    assert.equal(requests[0].signal.aborted, true);
+    assert.equal(document.querySelector(".ct-tree-hover-card"), null);
+    preview.destroy();
+    dom.window.close();
+});
+
+test("card tree hover keeps the whole preview outside a right-side sidebar", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const dom = new JSDOM("<!doctype html><body><div class='ct-tree-pane'><div class='ct-tree-row'></div></div></body>");
+    const {document} = dom.window;
+    Object.defineProperty(dom.window, "innerWidth", {value: 640, configurable: true});
+    const row = document.querySelector(".ct-tree-row");
+    const pane = document.querySelector(".ct-tree-pane");
+    pane.getBoundingClientRect = () => ({left: 310, right: 620, top: 0, bottom: 640, width: 310, height: 640});
+    row.getBoundingClientRect = () => ({left: 320, right: 600, top: 40, bottom: 74, width: 280, height: 34});
+    const store = {
+        previews: new Map(),
+        previewKey: doc => `${doc.notebookId}:${doc.id}:${doc.mtime}`,
+        api: {preview: () => new Promise(() => {})},
+        subscribe() { return () => {}; },
+    };
+    const preview = new CardTreeRowHoverPreview(store, document);
+    preview.bind(row, {id: "doc-a", notebookId: "book-a", title: "标题 A"});
+    row.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    const card = document.querySelector(".ct-tree-hover-card");
+    assert.equal(card.style.left, "8px");
+    assert.equal(card.style.width, "294px");
+    assert.ok(Number.parseFloat(card.style.left) + Number.parseFloat(card.style.width) <= 302);
+    preview.destroy();
+    dom.window.close();
+});
+
+test("card grid hover previews open beside the card and flip near the viewport edge", async t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const dom = new JSDOM("<!doctype html><body><main class='ct-main'><article class='ct-card'></article></main></body>");
+    const {document} = dom.window;
+    Object.defineProperty(dom.window, "innerWidth", {value: 1000, configurable: true});
+    Object.defineProperty(dom.window, "innerHeight", {value: 700, configurable: true});
+    const requests = [];
+    const store = {
+        previews: new Map(),
+        previewKey: doc => `${doc.notebookId}:${doc.id}:${doc.mtime}`,
+        api: {preview(doc, signal) {
+            return new Promise((resolve, reject) => requests.push({doc, signal, resolve, reject}));
+        }},
+        subscribe() { return () => {}; },
+    };
+    const element = document.querySelector(".ct-card");
+    const preview = new CardTreeRowHoverPreview(store, document);
+    const target = {id: "doc-a", notebookId: "book-a", title: "卡片标题", mtime: "1798400000"};
+    preview.bind(element, target);
+    element.getBoundingClientRect = () => ({left: 300, right: 540, top: 100, bottom: 380, width: 240, height: 280});
+    element.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    let hover = document.querySelector(".ct-tree-hover-card");
+    assert.equal(hover.style.width, "340px");
+    assert.equal(hover.style.left, "548px");
+    requests.at(-1).resolve({content: "<p>卡片正文摘要</p>"});
+    await new Promise(setImmediate);
+    assert.match(hover.textContent, /卡片标题.*卡片正文摘要/s);
+
+    preview.reset();
+    element.getBoundingClientRect = () => ({left: 700, right: 940, top: 100, bottom: 380, width: 240, height: 280});
+    element.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    hover = document.querySelector(".ct-tree-hover-card");
+    assert.equal(hover.style.left, "352px");
+    assert.ok(Number.parseFloat(hover.style.left) + Number.parseFloat(hover.style.width) <= 700);
+
+    element.dispatchEvent(new dom.window.Event("click"));
+    assert.equal(document.querySelector(".ct-tree-hover-card"), null);
+    preview.destroy();
+    dom.window.close();
+});
+
+test("dock hover previews stay outside the whole plugin sidebar for rows and cards", t => {
+    t.mock.timers.enable({apis: ["setTimeout"]});
+    const dom = new JSDOM("<!doctype html><body><div class='ct-workspace' data-host='dock'><nav class='ct-tree-pane'><div class='ct-tree-row'></div></nav><main class='ct-main'><article class='ct-card'></article></main></div></body>");
+    const {document} = dom.window;
+    Object.defineProperty(dom.window, "innerWidth", {value: 1000, configurable: true});
+    Object.defineProperty(dom.window, "innerHeight", {value: 700, configurable: true});
+    const store = {
+        previews: new Map(),
+        previewKey: doc => `${doc.notebookId}:${doc.id}:${doc.mtime}`,
+        api: {preview: () => new Promise(() => {})},
+        subscribe() { return () => {}; },
+    };
+    const workspace = document.querySelector(".ct-workspace");
+    const treePane = document.querySelector(".ct-tree-pane");
+    const row = document.querySelector(".ct-tree-row");
+    const card = document.querySelector(".ct-card");
+    workspace.getBoundingClientRect = () => ({left: 600, right: 980, top: 0, bottom: 700, width: 380, height: 700});
+    treePane.getBoundingClientRect = () => ({left: 600, right: 980, top: 0, bottom: 700, width: 380, height: 700});
+    row.getBoundingClientRect = () => ({left: 620, right: 720, top: 80, bottom: 114, width: 100, height: 34});
+    card.getBoundingClientRect = () => ({left: 620, right: 920, top: 140, bottom: 440, width: 300, height: 300});
+    const preview = new CardTreeRowHoverPreview(store, document);
+    const target = {id: "doc-a", notebookId: "book-a", title: "标题 A", mtime: "1798400000"};
+    preview.bind(row, target);
+    preview.bind(card, target);
+
+    row.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    let hover = document.querySelector(".ct-tree-hover-card");
+    assert.equal(hover.style.left, "252px");
+    assert.ok(Number.parseFloat(hover.style.left) + Number.parseFloat(hover.style.width) <= 592);
+
+    preview.reset();
+    card.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    hover = document.querySelector(".ct-tree-hover-card");
+    assert.equal(hover.style.left, "252px");
+    assert.ok(Number.parseFloat(hover.style.left) + Number.parseFloat(hover.style.width) <= 592);
+
+    preview.reset();
+    workspace.getBoundingClientRect = () => ({left: 20, right: 400, top: 0, bottom: 700, width: 380, height: 700});
+    treePane.getBoundingClientRect = () => ({left: 20, right: 400, top: 0, bottom: 700, width: 380, height: 700});
+    row.getBoundingClientRect = () => ({left: 40, right: 140, top: 80, bottom: 114, width: 100, height: 34});
+    card.getBoundingClientRect = () => ({left: 40, right: 340, top: 140, bottom: 440, width: 300, height: 300});
+    card.dispatchEvent(new dom.window.Event("pointerenter"));
+    t.mock.timers.tick(250);
+    hover = document.querySelector(".ct-tree-hover-card");
+    assert.equal(hover.style.left, "408px");
+    assert.equal(hover.style.width, "340px");
+    assert.ok(Number.parseFloat(hover.style.left) >= 400);
+    preview.destroy();
+    dom.window.close();
 });
