@@ -57,6 +57,20 @@ function chooseGrouping(root, mode) {
     root.querySelector(".ct-more-toggle").click();
 }
 
+function touchPointer(target, type, x, y, pointerId) {
+    const event = new window.Event(type, {bubbles: true, cancelable: true});
+    Object.defineProperties(event, {
+        pointerType: {value: "touch"},
+        pointerId: {value: pointerId},
+        isPrimary: {value: true},
+        button: {value: 0},
+        clientX: {value: x},
+        clientY: {value: y},
+    });
+    target.dispatchEvent(event);
+    return event;
+}
+
 test("an entirely locked library shows just the locked root in the read-only mobile tree", async t => {
     const {store, root} = mount(t, {}, "mobile");
     window.siyuan = {config: {fileTree: {showLockedNotebooks: true}, readonly: true}};
@@ -2919,6 +2933,124 @@ test("bookmark preference changes synchronize bookmark views and leave document 
         dock.destroy();
         other.destroy();
     }
+});
+
+test("touch dragging waits for a long press and leaves swipes to scrolling", async t => {
+    const first = doc("a", "/a.sy", "First");
+    const second = doc("b", "/b.sy", "Second");
+    const {store, view, root} = mount(t, {"/": [first, second]}, "tab", {
+        treeSections: {pinned: true},
+        pinnedLayout: "tiles",
+    });
+    const pinnedDocs = [first, second];
+    const calls = [];
+    store.api.pinnedDocs = async () => pinnedDocs;
+    store.api.updatePinnedDoc = async (...args) => { calls.push(args); };
+    await store.start();
+    const source = root.querySelector('[data-pinned-root="a"]');
+    const target = root.querySelector('[data-pinned-root="b"]');
+    assert.ok(source && target);
+    target.getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100});
+    document.elementFromPoint = () => target;
+
+    touchPointer(source, "pointerdown", 10, 10, 7);
+    const swipeMove = new window.Event("pointermove", {bubbles: true, cancelable: true});
+    Object.defineProperties(swipeMove, {pointerId: {value: 7}, clientX: {value: 10}, clientY: {value: 30}});
+    window.dispatchEvent(swipeMove);
+    assert.equal(swipeMove.defaultPrevented, false);
+    const nativeDrag = new window.Event("dragstart", {bubbles: true, cancelable: true});
+    source.dispatchEvent(nativeDrag);
+    assert.equal(nativeDrag.defaultPrevented, true);
+    await new Promise(resolve => setTimeout(resolve, 480));
+    assert.equal(view.reorderDrag || null, null);
+    assert.equal(source.hasAttribute("data-reorder-dragging"), false);
+    touchPointer(window, "pointerup", 10, 30, 7);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 0);
+
+    touchPointer(source, "pointerdown", 10, 10, 8);
+    await new Promise(resolve => setTimeout(resolve, 480));
+    assert.equal(view.touchReorder?.active, true);
+    assert.equal(source.hasAttribute("data-reorder-dragging"), true);
+    const dragMove = new window.Event("pointermove", {bubbles: true, cancelable: true});
+    Object.defineProperties(dragMove, {pointerId: {value: 8}, clientX: {value: 80}, clientY: {value: 80}});
+    window.dispatchEvent(dragMove);
+    assert.equal(dragMove.defaultPrevented, true);
+    assert.equal(target.dataset.reorderPosition, "after");
+    touchPointer(window, "pointerup", 80, 80, 8);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 1);
+    assert.equal(calls[0][0], "a");
+    assert.equal(calls[0][1], true);
+    assert.deepEqual(calls[0][3], {targetID: "b", after: true});
+    assert.equal(view.touchReorder, null);
+    const suppressedClick = new window.MouseEvent("click", {bubbles: true, cancelable: true});
+    root.querySelector('[data-pinned-root="a"]').dispatchEvent(suppressedClick);
+    assert.equal(suppressedClick.defaultPrevented, true);
+});
+
+test("touch long press reorders bookmark groups, tree rows and both card kinds", async t => {
+    const first = doc("a", "/a.sy", "First");
+    const second = doc("b", "/b.sy", "Second");
+    const {store, view, root} = mount(t, {"/": [first, second]}, "tab", {
+        sort: "tree",
+        wideCardGrouping: "none",
+        bookmarkGroups: [
+            {id: "g1", parentId: null, name: "Group 1", docs: ["a", "b"]},
+            {id: "g2", parentId: null, name: "Group 2", docs: []},
+        ],
+        bookmarkCardPreferences: {sort: "tree", wideCardGrouping: "none", wideCardLayout: "grid"},
+        treeSections: {pinned: true, bookmarks: true, notebooks: true},
+    });
+    const moves = [];
+    store.api.childrenWithMetadata = async (notebook, path) => ({
+        docs: path === "/" ? [first, second] : [],
+        effectiveSortMode: path === "/" ? 6 : 0,
+    });
+    store.api.reorderDocuments = async (...args) => { moves.push(args.slice(0, 3)); return {changed: true}; };
+    store.loadBookmarkItems = async group => group.docs.map(id => [first, second].find(item => item.id === id));
+    store.preparePreviews = async () => {};
+    const touchReorder = async (source, target, pointerId) => {
+        target.getBoundingClientRect = () => ({left: 0, right: 100, top: 0, bottom: 100, width: 100, height: 100});
+        document.elementFromPoint = () => target;
+        touchPointer(source, "pointerdown", 10, 10, pointerId);
+        view.activateTouchReorder(view.touchReorder);
+        const move = touchPointer(window, "pointermove", 80, 80, pointerId);
+        assert.equal(move.defaultPrevented, true);
+        touchPointer(window, "pointerup", 80, 80, pointerId);
+        await new Promise(setImmediate);
+    };
+
+    await store.start();
+
+    await touchReorder(
+        root.querySelector('[data-bookmark-group-row="g1"]'),
+        root.querySelector('[data-bookmark-group-row="g2"]'),
+        11,
+    );
+    assert.deepEqual(store.bookmarkGroups.map(group => group.id), ["g2", "g1"]);
+
+    await touchReorder(
+        root.querySelector('[data-tree-key="box:/a.sy"]'),
+        root.querySelector('[data-tree-key="box:/b.sy"]'),
+        12,
+    );
+    assert.deepEqual(moves[0], ["a", "b", true]);
+
+    await touchReorder(
+        root.querySelector('.ct-card[data-document-reorder-id="a"]'),
+        root.querySelector('.ct-card[data-document-reorder-id="b"]'),
+        13,
+    );
+    assert.deepEqual(moves[1], ["a", "b", true]);
+
+    await view.selectBookmarkGroup("g1");
+    await touchReorder(
+        root.querySelector('.ct-card[data-bookmark-reorder-id="a"]'),
+        root.querySelector('.ct-card[data-bookmark-reorder-id="b"]'),
+        14,
+    );
+    assert.deepEqual(store.bookmarkGroup("g1").docs, ["b", "a"]);
 });
 
 test("bookmark cards reorder within their group in grid and list layouts", async t => {

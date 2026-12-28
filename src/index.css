@@ -414,6 +414,11 @@
 .ct-tree-row[data-pinned-root], .ct-tree-row[data-bookmark-group-row], .ct-tree-row[data-document-reorder-id] { cursor: grab; }
 .ct-card:is([data-bookmark-reorder-id], [data-document-reorder-id]) { cursor: pointer; }
 .ct-card[data-reorder-dragging] { opacity: .45; cursor: grabbing; }
+.ct-workspace :is([data-pinned-root], [data-bookmark-group-row], [data-document-reorder-id], [data-bookmark-reorder-id]) { -webkit-touch-callout: none; }
+.ct-workspace.ct-touch-dragging { user-select: none; -webkit-user-select: none; }
+.ct-workspace.ct-touch-dragging,
+.ct-workspace.ct-touch-dragging * { -webkit-touch-callout: none; }
+.ct-workspace.ct-touch-dragging [data-reorder-dragging] { opacity: .65; }
 .ct-card[data-reorder-drop] { border-color: var(--ct-card-stroke, transparent); }
 .ct-card[data-reorder-drop][data-reorder-position="before"]::before,
 .ct-card[data-reorder-drop][data-reorder-position="after"]::after {

@@ -11,6 +11,8 @@ import {mountDailyCalendarPrototype} from "./calendar-prototype.js";
 
 const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 const CARD_PAGE_SIZE = 40;
+const TOUCH_DRAG_DELAY = 450;
+const TOUCH_DRAG_TOLERANCE = 8;
 const contextIcons = {
     "create-child": "file-plus", "open-folder-doc": "file-text",
     "open-notebook-document": "file-text",
@@ -147,6 +149,9 @@ export class CardTreeView {
         this.cardNodes = new Map();
         this.returnPositions = new Map();
         this.destroyed = false;
+        this.touchReorder = null;
+        this.activePointerType = "";
+        this.suppressClickUntil = 0;
         this.root.classList.add("ct-workspace");
         this.root.classList.add("ct-arke");
         this.root.dataset.host = host;
@@ -482,6 +487,36 @@ export class CardTreeView {
                 this.closeCreateDialog(this.createInput.hidden ? this.createChoice.value : this.createInput.value);
             }
         };
+        this.onRootDragStart = event => {
+            if (this.activePointerType !== "touch" && !this.touchReorder) return;
+            event.preventDefault();
+            event.stopPropagation();
+        };
+        this.onRootClick = event => {
+            if (!this.suppressClickUntil) return;
+            if (Date.now() > this.suppressClickUntil) {
+                this.suppressClickUntil = 0;
+                return;
+            }
+            event.preventDefault();
+            event.stopPropagation();
+            this.suppressClickUntil = 0;
+        };
+        this.onRootContextMenu = event => {
+            if (this.activePointerType !== "touch" && !this.touchReorder) return;
+            event.preventDefault();
+            event.stopPropagation();
+        };
+        this.onRootTouchMove = event => {
+            if (!this.touchReorder?.active) return;
+            if (event.cancelable) event.preventDefault();
+            const point = event.touches?.[0];
+            if (point) this.updateTouchReorderTarget(point.clientX, point.clientY);
+        };
+        this.root.addEventListener("dragstart", this.onRootDragStart, true);
+        this.root.addEventListener("click", this.onRootClick, true);
+        this.root.addEventListener("contextmenu", this.onRootContextMenu, true);
+        this.root.addEventListener("touchmove", this.onRootTouchMove, {passive: false});
         document.addEventListener("click", this.onDocumentClick);
         document.addEventListener("keydown", this.onDocumentKeydown);
         this.root.querySelector(".ct-tree-toggle").addEventListener("click", () => {
@@ -1517,31 +1552,72 @@ export class CardTreeView {
         target?.setAttribute("data-bookmark-drop", "");
     }
 
-    startReorderDrag(event, type, id, parentId, row) {
-        if (!event.dataTransfer || !id) return;
+    bindReorderSource(node, {type, id, parentId, canMouseStart = () => true, canTouchStart = () => true}) {
+        if (!node || !id) return;
+        node.draggable = true;
+        node.dataset.reorderParent = parentId ?? "";
+        node.addEventListener("dragstart", event => {
+            if (this.activePointerType === "touch" || this.touchReorder || !canMouseStart(event.target)) {
+                event.preventDefault();
+                return;
+            }
+            this.startReorderDrag(event, type, id, parentId, node);
+        });
+        node.addEventListener("dragend", () => this.clearReorderDrag());
+        node.addEventListener("dragover", event => this.reorderDragOver(event, type, node, parentId));
+        node.addEventListener("drop", event => this.dropReorder(event, type, node, parentId));
+        node.addEventListener("pointerdown", event => {
+            if (event.pointerType === "touch") {
+                this.beginTouchReorder(event, node, {type, id, parentId, canTouchStart});
+            } else if (this.touchReorder) {
+                this.endTouchReorder(this.touchReorder, null, true);
+                node.draggable = true;
+            }
+        });
+    }
+
+    beginReorderDrag(type, id, parentId, row) {
+        if (!id || !row) return false;
         this.reorderDrag = {type, id, parentId, row};
         row.setAttribute("data-reorder-dragging", "");
         if (this.dock) this.root.classList.add("sy__file--disablehover");
+        return true;
+    }
+
+    startReorderDrag(event, type, id, parentId, row) {
+        if (!event.dataTransfer || !this.beginReorderDrag(type, id, parentId, row)) return;
         event.dataTransfer.effectAllowed = "move";
         try { event.dataTransfer.setData("application/x-card-tree-reorder", `${type}:${id}`); }
         catch { /* Some embedded webviews reject custom drag formats. */ }
     }
 
-    clearReorderDrag() {
+    clearReorderDropTarget() {
         this.reorderDropTarget?.removeAttribute("data-reorder-drop");
         this.reorderDropTarget?.removeAttribute("data-reorder-position");
         this.reorderDropTarget = null;
+    }
+
+    clearReorderDrag() {
+        this.clearReorderDropTarget();
         this.reorderDrag?.row?.removeAttribute("data-reorder-dragging");
         this.reorderDrag = null;
+        this.root.classList.remove("ct-touch-dragging");
         if (this.dock) this.root.classList.remove("sy__file--disablehover");
+    }
+
+    canReorderDragTarget(drag, type, targetRow, parentId) {
+        if (!drag || drag.type !== type || !targetRow) return "";
+        const targetID = this.reorderTargetID(type, targetRow);
+        if (!targetID || drag.id === targetID) return "";
+        if (type === "bookmark-card" && drag.row.dataset.bookmarkReorderScope !== targetRow.dataset.bookmarkReorderScope) return "";
+        if (["bookmark", "bookmark-card", "document", "document-card"].includes(type) && drag.parentId !== parentId) return "";
+        return targetID;
     }
 
     reorderDragOver(event, type, targetRow, parentId) {
         const drag = this.reorderDrag;
-        const targetID = this.reorderTargetID(type, targetRow);
-        if (!drag || drag.type !== type || !targetID || drag.id === targetID ||
-            (type === "bookmark-card" && drag.row.dataset.bookmarkReorderScope !== targetRow.dataset.bookmarkReorderScope) ||
-            (["bookmark", "bookmark-card", "document", "document-card"].includes(type) && drag.parentId !== parentId)) return;
+        const targetID = this.canReorderDragTarget(drag, type, targetRow, parentId);
+        if (!targetID) return;
         event.preventDefault();
         event.stopPropagation();
         const bounds = targetRow.getBoundingClientRect();
@@ -1550,8 +1626,7 @@ export class CardTreeView {
         const after = horizontal
             ? event.clientX >= bounds.left + bounds.width / 2
             : event.clientY >= bounds.top + bounds.height / 2;
-        this.reorderDropTarget?.removeAttribute("data-reorder-drop");
-        this.reorderDropTarget?.removeAttribute("data-reorder-position");
+        this.clearReorderDropTarget();
         this.reorderDropTarget = targetRow;
         targetRow.setAttribute("data-reorder-drop", "");
         targetRow.setAttribute("data-reorder-position", after ? "after" : "before");
@@ -1560,10 +1635,8 @@ export class CardTreeView {
 
     dropReorder(event, type, targetRow, parentId) {
         const drag = this.reorderDrag;
-        const targetID = this.reorderTargetID(type, targetRow);
-        if (!drag || drag.type !== type || !targetID || drag.id === targetID ||
-            (type === "bookmark-card" && drag.row.dataset.bookmarkReorderScope !== targetRow.dataset.bookmarkReorderScope) ||
-            (["bookmark", "bookmark-card", "document", "document-card"].includes(type) && drag.parentId !== parentId)) return;
+        const targetID = this.canReorderDragTarget(drag, type, targetRow, parentId);
+        if (!targetID) return;
         event.preventDefault();
         event.stopPropagation();
         const bounds = targetRow.getBoundingClientRect();
@@ -1577,6 +1650,141 @@ export class CardTreeView {
         else if (type === "bookmark") this.run(() => this.store.reorderBookmarkGroup(drag.id, targetID, after));
         else if (type === "bookmark-card") this.run(() => this.store.reorderBookmarkDocument(parentId, drag.id, targetID, after));
         else this.run(() => this.store.reorderTreeDocument(drag.id, targetID, after, parentId));
+    }
+
+    beginTouchReorder(event, node, config) {
+        if (event.isPrimary === false || (event.button != null && event.button !== 0)) return;
+        if (this.touchReorder) this.endTouchReorder(this.touchReorder, null, true);
+        this.activePointerType = "touch";
+        node.draggable = false;
+        const gesture = {
+            pointerId: event.pointerId ?? 1,
+            source: node,
+            config,
+            startX: event.clientX,
+            startY: event.clientY,
+            lastX: event.clientX,
+            lastY: event.clientY,
+            active: false,
+            scrolling: false,
+            timer: null,
+            onMove: null,
+            onUp: null,
+            onCancel: null,
+        };
+        this.touchReorder = gesture;
+        if (config.canTouchStart?.(event.target) !== false) {
+            gesture.timer = window.setTimeout(() => this.activateTouchReorder(gesture), TOUCH_DRAG_DELAY);
+        }
+        gesture.onMove = moveEvent => this.moveTouchReorder(gesture, moveEvent);
+        gesture.onUp = upEvent => this.endTouchReorder(gesture, upEvent, false);
+        gesture.onCancel = cancelEvent => this.endTouchReorder(gesture, cancelEvent, true);
+        window.addEventListener("pointermove", gesture.onMove, {passive: false});
+        window.addEventListener("pointerup", gesture.onUp);
+        window.addEventListener("pointercancel", gesture.onCancel);
+    }
+
+    activateTouchReorder(gesture) {
+        if (this.touchReorder !== gesture || gesture.scrolling) return;
+        gesture.timer = null;
+        gesture.active = true;
+        this.root.classList.add("ct-touch-dragging");
+        let captured = false;
+        try {
+            if (typeof gesture.source.setPointerCapture === "function") {
+                gesture.source.setPointerCapture(gesture.pointerId);
+                captured = true;
+            }
+        } catch { /* Pointer capture is optional. */ }
+        try { window.getSelection?.()?.removeAllRanges?.(); } catch { /* Selection may be unavailable. */ }
+        if (!this.beginReorderDrag(gesture.config.type, gesture.config.id, gesture.config.parentId, gesture.source)) {
+            this.endTouchReorder(gesture, null, true);
+            return;
+        }
+        if (captured) {
+            gesture.source.addEventListener("lostpointercapture", () => {
+                if (this.touchReorder === gesture) this.endTouchReorder(gesture, null, true);
+            }, {once: true});
+        }
+        this.updateTouchReorderTarget(gesture.lastX, gesture.lastY);
+    }
+
+    moveTouchReorder(gesture, event) {
+        if (this.touchReorder !== gesture || event.pointerId !== gesture.pointerId) return;
+        gesture.lastX = event.clientX;
+        gesture.lastY = event.clientY;
+        if (!gesture.active) {
+            if (gesture.scrolling) return;
+            if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > TOUCH_DRAG_TOLERANCE) {
+                if (gesture.timer) clearTimeout(gesture.timer);
+                gesture.timer = null;
+                gesture.scrolling = true;
+            }
+            return;
+        }
+        if (event.cancelable) event.preventDefault();
+        this.updateTouchReorderTarget(event.clientX, event.clientY);
+    }
+
+    updateTouchReorderTarget(clientX, clientY) {
+        const drag = this.reorderDrag;
+        if (!drag) return;
+        const selector = {
+            pinned: ".ct-tree-row[data-pinned-root]",
+            bookmark: ".ct-tree-row[data-bookmark-group-row]",
+            "bookmark-card": ".ct-card[data-bookmark-reorder-id]",
+            document: ".ct-tree-row[data-document-reorder-id]",
+            "document-card": ".ct-card[data-document-reorder-id]",
+        }[drag.type];
+        const element = selector && typeof document.elementFromPoint === "function"
+            ? document.elementFromPoint(clientX, clientY) : null;
+        const targetRow = element?.closest?.(selector) || null;
+        const targetParent = targetRow?.dataset.reorderParent || null;
+        if (!targetRow || !this.root.contains(targetRow) || targetRow.closest("[hidden], [inert]") ||
+            !this.canReorderDragTarget(drag, drag.type, targetRow, targetParent)) {
+            this.clearReorderDropTarget();
+            return;
+        }
+        this.reorderDragOver({clientX, clientY, preventDefault() {}, stopPropagation() {}}, drag.type, targetRow, targetParent);
+    }
+
+    endTouchReorder(gesture, event, cancelled) {
+        if (!gesture || this.touchReorder !== gesture) return;
+        if (gesture.timer) {
+            clearTimeout(gesture.timer);
+            gesture.timer = null;
+        }
+        if (gesture.active && !cancelled) {
+            const clientX = event?.clientX ?? gesture.lastX;
+            const clientY = event?.clientY ?? gesture.lastY;
+            this.updateTouchReorderTarget(clientX, clientY);
+            const drag = this.reorderDrag;
+            const target = this.reorderDropTarget;
+            if (drag && target) {
+                this.dropReorder({clientX, clientY, preventDefault() {}, stopPropagation() {}}, drag.type, target, drag.parentId);
+            } else {
+                this.clearReorderDrag();
+            }
+            this.suppressClickUntil = Date.now() + 500;
+        } else {
+            this.clearReorderDrag();
+        }
+        this.finishTouchReorder(gesture);
+    }
+
+    finishTouchReorder(gesture) {
+        window.removeEventListener("pointermove", gesture.onMove);
+        window.removeEventListener("pointerup", gesture.onUp);
+        window.removeEventListener("pointercancel", gesture.onCancel);
+        if (this.touchReorder === gesture) this.touchReorder = null;
+        this.activePointerType = "";
+        this.root.classList.remove("ct-touch-dragging");
+        if (gesture.source) {
+            try {
+                if (gesture.source.hasPointerCapture?.(gesture.pointerId)) gesture.source.releasePointerCapture(gesture.pointerId);
+            } catch { /* Pointer capture may already be released. */ }
+            gesture.source.draggable = true;
+        }
     }
 
     reorderTargetID(type, row) {
@@ -1796,7 +2004,14 @@ export class CardTreeView {
             const row = element("div", "ct-tree-row");
             row.dataset.bookmarkDropGroup = group.id;
             row.dataset.bookmarkGroupRow = group.id;
-            row.draggable = true;
+            const canReorderStart = target => !target?.closest?.(".ct-tree-arrow, .ct-tree-menu");
+            this.bindReorderSource(row, {
+                type: "bookmark",
+                id: group.id,
+                parentId: group.parentId,
+                canMouseStart: canReorderStart,
+                canTouchStart: canReorderStart,
+            });
             row.style.setProperty("--ct-depth", depth);
             const children = byParent.get(group.id) || [];
             const arrow = children.length
@@ -1824,10 +2039,6 @@ export class CardTreeView {
             menu.addEventListener("click", event => this.showContextMenu(target, event, menu));
             row.addEventListener("contextmenu", event => this.showContextMenu(target, event));
             row.append(arrow, label, menu);
-            row.addEventListener("dragstart", event => this.startReorderDrag(event, "bookmark", group.id, group.parentId, row));
-            row.addEventListener("dragend", () => this.clearReorderDrag());
-            row.addEventListener("dragover", event => this.reorderDragOver(event, "bookmark", row, group.parentId));
-            row.addEventListener("drop", event => this.dropReorder(event, "bookmark", row, group.parentId));
             li.append(row);
             if (children.length) {
                 this.branchBuilders.set(row, list => list.append(...children.map(child => node(child, depth + 1))));
@@ -2470,21 +2681,26 @@ export class CardTreeView {
         row.setAttribute("aria-selected", String(Boolean(selected)));
         row.dataset.branchKey = key;
         row.dataset.treeKey = pinnedRoot ? `pin:${pinnedRoot}:${key}` : key;
+        const canReorderStart = target => !target?.closest?.(".ct-tree-arrow, .ct-tree-menu");
         if (pinnedRoot && depth === 1 && !window.siyuan?.config?.readonly && !doc.unavailable) {
             row.dataset.pinnedRoot = doc.id;
-            row.draggable = true;
-            row.addEventListener("dragstart", event => this.startReorderDrag(event, "pinned", doc.id, null, row));
-            row.addEventListener("dragend", () => this.clearReorderDrag());
-            row.addEventListener("dragover", event => this.reorderDragOver(event, "pinned", row, null));
-            row.addEventListener("drop", event => this.dropReorder(event, "pinned", row, null));
+            this.bindReorderSource(row, {
+                type: "pinned",
+                id: doc.id,
+                parentId: null,
+                canMouseStart: canReorderStart,
+                canTouchStart: canReorderStart,
+            });
         }
         if (reorderParentKey && !window.siyuan?.config?.readonly && !doc.unavailable && doc.id) {
             row.dataset.documentReorderId = doc.id;
-            row.draggable = true;
-            row.addEventListener("dragstart", event => this.startReorderDrag(event, "document", doc.id, reorderParentKey, row));
-            row.addEventListener("dragend", () => this.clearReorderDrag());
-            row.addEventListener("dragover", event => this.reorderDragOver(event, "document", row, reorderParentKey));
-            row.addEventListener("drop", event => this.dropReorder(event, "document", row, reorderParentKey));
+            this.bindReorderSource(row, {
+                type: "document",
+                id: doc.id,
+                parentId: reorderParentKey,
+                canMouseStart: canReorderStart,
+                canTouchStart: canReorderStart,
+            });
         }
         row.tabIndex = doc.unavailable ? -1 : 0;
         if (doc.id && path !== "/" && !doc.unavailable) this.markDocumentColor(row, doc.id);
@@ -2931,33 +3147,27 @@ export class CardTreeView {
         article.dataset.previewKey = key;
         if (this.bookmarkGroupId && isDateGrouping(this.cardGrouping)) article.dataset.bookmarkReorderScope = groupKey;
         if (doc.bookmarkGroup) article.dataset.bookmarkDropGroup = doc.id;
+        const canMouseDragCard = target => !target?.closest?.(".ct-card-footer, button, a, input, select, textarea");
+        const canTouchDragCard = target => !target?.closest?.(".ct-card-footer, .ct-card-menu, .ct-card-children, .ct-card-retry, a, input, select, textarea");
         if (reorder && this.canReorderBookmarkCard(doc)) {
             article.dataset.bookmarkReorderId = doc.id;
-            article.draggable = true;
-            article.addEventListener("dragstart", event => {
-                if (event.target?.closest?.(".ct-card-footer, button, a, input, select, textarea")) {
-                    event.preventDefault();
-                    return;
-                }
-                this.startReorderDrag(event, "bookmark-card", doc.id, this.bookmarkGroupId, article);
+            this.bindReorderSource(article, {
+                type: "bookmark-card",
+                id: doc.id,
+                parentId: this.bookmarkGroupId,
+                canMouseStart: canMouseDragCard,
+                canTouchStart: canTouchDragCard,
             });
-            article.addEventListener("dragend", () => this.clearReorderDrag());
-            article.addEventListener("dragover", event => this.reorderDragOver(event, "bookmark-card", article, this.bookmarkGroupId));
-            article.addEventListener("drop", event => this.dropReorder(event, "bookmark-card", article, this.bookmarkGroupId));
         } else if (reorder && this.canReorderTreeCard(doc)) {
             const branchKey = documentKey(this.store.selection.notebookId, this.store.selection.path);
             article.dataset.documentReorderId = doc.id;
-            article.draggable = true;
-            article.addEventListener("dragstart", event => {
-                if (event.target?.closest?.(".ct-card-footer, button, a, input, select, textarea")) {
-                    event.preventDefault();
-                    return;
-                }
-                this.startReorderDrag(event, "document-card", doc.id, branchKey, article);
+            this.bindReorderSource(article, {
+                type: "document-card",
+                id: doc.id,
+                parentId: branchKey,
+                canMouseStart: canMouseDragCard,
+                canTouchStart: canTouchDragCard,
             });
-            article.addEventListener("dragend", () => this.clearReorderDrag());
-            article.addEventListener("dragover", event => this.reorderDragOver(event, "document-card", article, branchKey));
-            article.addEventListener("drop", event => this.dropReorder(event, "document-card", article, branchKey));
         }
         this.applyCardColor(article, doc);
         // Keep the action label available to assistive technology and tooltips,
@@ -3106,7 +3316,9 @@ export class CardTreeView {
         this.destroyed = true;
         this.treeHoverPreview?.destroy();
         this.calendarPrototype?.destroy();
+        if (this.touchReorder) this.endTouchReorder(this.touchReorder, null, true);
         this.clearReorderDrag();
+        this.suppressClickUntil = 0;
         this.navigationAnimation?.cancel();
         for (const animation of this.sectionAnimations.values()) animation.cancel();
         this.sectionAnimations.clear();
@@ -3124,6 +3336,10 @@ export class CardTreeView {
         this.scrollbarCleanups.forEach(cleanup => cleanup());
         document.removeEventListener("click", this.onDocumentClick);
         document.removeEventListener("keydown", this.onDocumentKeydown);
+        this.root.removeEventListener("dragstart", this.onRootDragStart, true);
+        this.root.removeEventListener("click", this.onRootClick, true);
+        this.root.removeEventListener("contextmenu", this.onRootContextMenu, true);
+        this.root.removeEventListener("touchmove", this.onRootTouchMove);
         this.hideContextMenu();
         this.cardNodes.clear();
         this.root.replaceChildren();
