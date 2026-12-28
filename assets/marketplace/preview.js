@@ -43,6 +43,7 @@ const pinned = [
     doc("pin-meeting", "会议记录", "/meeting.sy", 0, "", "1f4dd"),
     doc("pin-reading", "阅读清单", "/reading-list.sy", 0, "", "1f4da"),
     doc("pin-quick", "快速笔记", "/quick-note.sy", 0, "", "1f4c4"),
+    doc("pin-tree", "卡片文档树", "/card-tree.sy", 0, "", "1f5c2"),
 ];
 const previewToday = new Date();
 function previewDateKey(date) {
@@ -54,8 +55,8 @@ function previewDateOffset(days) {
 const projectCards = branches["/projects.sy"];
 const activityDocuments = new Map([
     [previewDateKey(previewToday), projectCards],
-    [previewDateKey(previewDateOffset(-2)), [branches["/"][0], branches["/"][3]]],
-    [previewDateKey(previewDateOffset(-5)), branches["/reading.sy"].slice(0, 2)],
+    [previewDateKey(previewDateOffset(-1)), [branches["/"][0], branches["/"][3]]],
+    [previewDateKey(previewDateOffset(2)), branches["/reading.sy"].slice(0, 1)],
     [previewDateKey(previewDateOffset(3)), branches["/reading.sy"].slice(2, 4)],
 ]);
 const activity = new Map([...activityDocuments].map(([key, docs]) => [key, docs.length]));
@@ -70,6 +71,11 @@ const calendarData = {
     activity,
     activityDocuments,
 };
+const bookmarkGroups = [
+    {id: "personal", parentId: null, name: "个人", icon: "1f4dd", docs: ["p1", "p2", "p3", "p4", "p5", "p6", "p7", "p8"]},
+    {id: "work", parentId: null, name: "工作", icon: "1f4bc", docs: ["w1", "w2", "w3", "w4"]},
+    {id: "study", parentId: null, name: "学习", icon: "1f4d6", docs: ["s1", "s2", "s3", "s4", "s5", "s6", "s7"]},
+];
 const api = {
     async notebooks() { return [{id: "knowledge", name: "个人知识库", subFileCount: 4}, {id: "daily", name: "日常记录", subFileCount: 0}]; },
     async children(notebook, path) { return notebook === "knowledge" ? branches[path] || [] : []; },
@@ -87,7 +93,7 @@ async function mountPreview(id, parent, host, settings, withCalendar = false) {
         actions.calendarPrototype = {
             notebook: "日常记录",
             mode: "activity",
-            week: false,
+            week: true,
             onLoad: async () => calendarData,
             onActivitySelect(key, notebook, {docs = []} = {}) {
                 store.setCalendarActivity(docs.length ? docs : calendarData.activityDocuments.get(key) || [], key);
@@ -110,10 +116,19 @@ async function mountPreview(id, parent, host, settings, withCalendar = false) {
 await Promise.all([
     mountPreview("desktop-workspace", projects, "tab", {
         cardHeight: 130,
-        expanded: ["knowledge:/", "knowledge:/projects.sy"],
-        calendar: {enabled: true, visible: true, lastMode: "activity", week: false},
-        treeSections: {pinned: true, recent: false, bookmarks: false, notebooks: true},
-        treeSectionVisibility: {pinned: false, recent: false, bookmarks: false, notebooks: true},
+        expanded: [],
+        treeRowSpacing: -4,
+        calendar: {enabled: true, visible: true, lastMode: "activity", week: true},
+        treeSections: {pinned: true, recent: false, bookmarks: true, notebooks: true},
+        treeSectionVisibility: {pinned: true, recent: false, bookmarks: true, notebooks: true},
+        bookmarkGroups,
+        documentColors: {
+            "pin-project": "blue",
+            "pin-meeting": "green",
+            "pin-reading": "red",
+            "pin-quick": "orange",
+            "pin-tree": "purple",
+        },
         pinnedLayout: "tiles",
     }, true),
     mountPreview("mobile-workspace", reading, "mobile", {mobileLayout: "masonry"}),
