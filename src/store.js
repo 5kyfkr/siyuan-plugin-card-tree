@@ -689,13 +689,23 @@ export class CardTreeStore {
     }
 
     async focusDocumentTree(doc, {selectDocument = true} = {}) {
-        if (this.disposed || !doc?.id || !doc.notebookId || !doc.path || doc.unavailable || doc.locked ||
-            !this.notebooks.some(notebook => notebook.id === doc.notebookId)) return false;
-        const key = documentKey(doc.notebookId, doc.path);
+        if (this.disposed || !doc?.id || doc.unavailable || doc.locked || doc.id === doc.notebookId) return false;
         const generation = ++this.treeFocusGeneration;
         const selectionGeneration = this.generation;
+        const signal = this.controller.signal;
+        const stale = () => this.disposed || signal.aborted || generation !== this.treeFocusGeneration ||
+            selectionGeneration !== this.generation;
+        // Resolve editor and native tree targets without expanding ancestors before the focus snapshot.
+        if (!doc.path) {
+            const info = await this.api.blockInfo(doc.id, signal, doc.notebookId);
+            if (stale() || !info?.path?.endsWith(".sy") || (info.rootID && info.rootID !== doc.id)) return false;
+            doc = {...doc, notebookId: info.box || doc.notebookId, path: info.path, title: info.rootTitle || doc.title};
+        }
+        if (doc.id === doc.notebookId || doc.path === "/" ||
+            !this.notebooks.some(notebook => notebook.id === doc.notebookId)) return false;
+        const key = documentKey(doc.notebookId, doc.path);
         await this.loadBranch(doc.notebookId, doc.path);
-        if (this.disposed || generation !== this.treeFocusGeneration || selectionGeneration !== this.generation) return false;
+        if (stale()) return false;
 
         const root = this.documents.get(key) || doc;
         const alreadySelected = !this.activeBookmarkGroupId && !this.pendingSelection && !this.error &&

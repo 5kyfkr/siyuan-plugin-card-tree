@@ -1127,6 +1127,30 @@ test("desktop card menus promote commands once, preserving native callbacks and 
     assert.deepEqual(store.bookmarkGroup("g").docs, ["item"]);
 });
 
+test("the desktop focus shortcut target exists only while the matching combined tree menu is open", async t => {
+    const target = doc("a", "/a.sy", "A");
+    const {view, store, root} = mount(t, {"/": [target]});
+    await store.start();
+    const {menu, list, tick} = installTreeMenu(view);
+    const trigger = root.querySelector('[data-tree-key="box:/a.sy"] .ct-tree-menu');
+    trigger.click();
+    assert.ok(!view.treeMenuDoc);
+    await tick();
+    assert.ok(list.querySelector('[data-id="card-tree-focus-tree"]'));
+    assert.equal(view.treeMenuDoc.id, "a");
+    menu.remove();
+    assert.equal(view.treeMenuDoc, null);
+    root.querySelector(".ct-card-menu").click();
+    await tick();
+    assert.equal(view.treeMenuDoc, null);
+    menu.remove();
+    trigger.click();
+    await tick();
+    view.hideContextMenu();
+    assert.equal(view.treeMenuDoc, null);
+    assert.equal(list.childElementCount, 0);
+});
+
 test("notebook root keeps its notebook menu and empty space stays local", async t => {
     const {view, store, root} = mount(t, {"/": []});
     await store.start();

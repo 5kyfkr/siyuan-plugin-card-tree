@@ -1,10 +1,10 @@
-import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getAllEditor, getAllTabs, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
+import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getActiveTab, getAllEditor, getAllTabs, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
 import {DiaryService} from "./diary-service.js";
 import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {PLUGIN_ICON, PLUGIN_ICON_SYMBOL} from "./plugin-icon.js";
-import {nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
+import {nativeTreeMenuDocument, nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
 import {documentTabTarget, documentTabTargets} from "./tab-bookmarks.js";
 
@@ -379,6 +379,8 @@ export default class CardTreePlugin extends Plugin {
         this.addTopBar({icon: PLUGIN_ICON, title: "打开卡片文档树", position: "right", callback: () => this.openWorkspace()});
         this.addCommand({langKey: "openCardTree", langText: "打开卡片文档树页签", callback: () => this.openWorkspace()});
         this.addCommand({langKey: "locateCurrentDocument", langText: "定位当前文档", callback: () => this.locateCurrentDocument()});
+        this.addCommand({langKey: "focusDocumentTree", langText: this.i18n?.focusDocumentTree || "聚焦到当前文档",
+            hotkey: "⌥⌘J", callback: context => this.focusCurrentDocument(context)});
         this.onNativeClick = event => {
             if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !this.views.size) return;
             const selection = nativeTreeSelection(event.target);
@@ -747,6 +749,72 @@ export default class CardTreePlugin extends Plugin {
         }
     }
 
+    treeFocusTarget(views, context) {
+        const menuView = views.find(view => view.treeMenuDoc);
+        if (menuView) {
+            const doc = menuView.treeMenuDoc;
+            menuView.hideContextMenu();
+            return {doc, view: menuView};
+        }
+        const menu = window.siyuan?.menus?.menu;
+        const nativeDoc = nativeTreeMenuDocument(menu);
+        if (nativeDoc) {
+            menu.remove();
+            return {doc: nativeDoc};
+        }
+
+        const tab = getActiveTab?.();
+        const active = document.activeElement;
+        // A visible dock shares the selection with the workspace, even while typing in an editor.
+        if (context?.focus !== "editor" && !active?.closest(".protyle")) {
+            const panel = context?.dock || document.querySelector(".layout__tab--active");
+            const view = views.find(item => item.root.contains(active)) ||
+                views.find(item => panel ? panel.contains(item.root) :
+                    tab?.panelElement?.contains(item.root) || tab?.model?.element === item.root ||
+                    item.root.dataset.host === "dialog" || item.root.dataset.host === "mobile");
+            if (view && !(view.narrowView && view.treeVisible) && !view.bookmarkGroupId &&
+                !this.store.calendarActivity && this.store.selection?.id) {
+                return {doc: this.store.selection, view, cards: true};
+            }
+        }
+        const protyle = context?.protyle || (tab ? tab.model?.editor?.protyle : getActiveEditor(false)?.protyle);
+        if (protyle?.block?.rootID) {
+            return {doc: {id: protyle.block.rootID, notebookId: protyle.notebookId, title: protyle.title?.content}};
+        }
+    }
+
+    async focusCurrentDocument(context) {
+        if (this.disposed) return;
+        const views = [...this.views.values()].filter(({root}) => root.isConnected &&
+            !root.closest("[hidden], .fn__none, [inert]") &&
+            root.checkVisibility?.({checkOpacity: true, checkVisibilityCSS: true}) !== false);
+        const target = this.treeFocusTarget(views, context);
+        if (!target || target.doc.id === target.doc.notebookId) {
+            showMessage("当前没有可聚焦的文档", 2500, "info");
+            return;
+        }
+        const view = target.view || views.find(item => item.dock) || views[0];
+        this.cancelActiveTabFollow();
+        try {
+            this.storeStartPromise ||= this.store.start();
+            await this.storeStartPromise;
+            if (this.disposed || view?.destroyed) return;
+            const focused = await this.store.focusDocumentTree(target.doc, {selectDocument: !target.cards && !view?.dock});
+            if (this.disposed || view?.destroyed) return;
+            if (!focused) {
+                showMessage("未能聚焦，请确认文档所在笔记本已打开且已解锁", 3500, "info");
+                return;
+            }
+            const reveal = current => {
+                if (current && !current.treeVisible) current.setTreeVisible(true);
+            };
+            if (view) reveal(view);
+            else this.openWorkspace(reveal);
+        } catch (error) {
+            if (!this.disposed && error.name !== "AbortError") showMessage("聚焦文档失败：" + error.message, 5000, "error");
+        }
+    }
+
     async locateCurrentDocument(view) {
         const protyle = getActiveEditor(false)?.protyle;
         const treeOnly = view?.narrowView && view.treeVisible;
@@ -1012,7 +1080,7 @@ export default class CardTreePlugin extends Plugin {
         this.views.delete(root);
     }
 
-    openWorkspace() {
+    openWorkspace(onReady) {
         if (this.disposed) return;
         if (!this.usesWorkspaceTab) {
             if (this.workspaceDialog) return;
@@ -1030,12 +1098,16 @@ export default class CardTreePlugin extends Plugin {
             const root = dialog.element.querySelector(".ct-dialog-root");
             this.workspaceDialog = dialog;
             this.mount(root, this.mobile ? "mobile" : "dialog");
+            onReady?.(this.views.get(root));
             return;
         }
         openTab({
             app: this.app,
             custom: {id: this.name + TAB_TYPE, title: "卡片文档树", icon: PLUGIN_ICON},
-            afterOpen: tab => this.mountWorkspaceTab(tab),
+            afterOpen: tab => {
+                this.mountWorkspaceTab(tab);
+                onReady?.(this.views.get(tab?.element));
+            },
         });
     }
 

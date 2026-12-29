@@ -80,6 +80,7 @@ export function showCombinedMenu(view, doc, items, event, trigger) {
             if (view.closeNativeMenu !== close) return;
             trigger?.setAttribute("aria-expanded", "false");
             view.contextMenuTrigger = null;
+            view.treeMenuDoc = null;
             view.closeNativeMenu = null;
         };
         const close = () => {
@@ -110,6 +111,7 @@ export function showCombinedMenu(view, doc, items, event, trigger) {
             if (opened && current() && list.parentElement === menu.element &&
                 menu.element.dataset.from === (doc.id ? "tree-doc" : "tree-notebook")) {
                 populate(menu, list, items, view, doc, trigger, position, close);
+                if (items.some(item => item.action === "focus-tree")) view.treeMenuDoc = doc;
                 return;
             }
             if (opened && !current()) return release();

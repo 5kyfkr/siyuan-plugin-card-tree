@@ -768,6 +768,24 @@ test("focused document trees retain descendant navigation and restore the origin
     store.dispose();
 });
 
+test("a late editor lookup cannot replace a newer tree focus or expand its ancestors", async () => {
+    const api = tabFollowAPI();
+    const store = new CardTreeStore(api, {expanded: ["box:/"]});
+    await store.start();
+    const lookup = Promise.withResolvers();
+    api.blockInfo = () => lookup.promise;
+    const pending = store.focusDocumentTree({id: "leaf", notebookId: "box"});
+    await store.focusDocumentTree(store.documents.get("box:/b.sy"));
+    lookup.resolve({rootID: "leaf", box: "box", path: "/a/a1/leaf.sy"});
+    assert.equal(await pending, false);
+    assert.equal(store.treeFocusRoot.id, "b");
+    assert.equal(store.selection.id, "b");
+    assert.equal(store.branches.has("box:/a/a1/leaf.sy"), false);
+    store.exitTreeFocus();
+    assert.deepEqual([...store.expanded], ["box:/"]);
+    store.dispose();
+});
+
 test("exiting focus while nested previews load prevents a late tree or card switch", async () => {
     const api = tabFollowAPI();
     const store = new CardTreeStore(api);

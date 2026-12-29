@@ -183,8 +183,8 @@ export class KernelAPI {
         return this.post("/api/filetree/getHPathByID", {id}, signal);
     }
 
-    async blockInfo(id, signal) {
-        return this.post("/api/block/getBlockInfo", {id}, signal);
+    async blockInfo(id, signal, notebook) {
+        return this.post("/api/block/getBlockInfo", notebook ? {id, notebook} : {id}, signal);
     }
 
     async docInfo(id, notebook, signal) {

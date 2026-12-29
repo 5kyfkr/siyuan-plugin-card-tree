@@ -10,6 +10,7 @@ const bundle = await build({entryPoints: ["src/index.js"], bundle: true, write: 
 async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype html><body></body>"), supportsNativeMenu = true) {
     const calls = {icons: [], docks: [], tabs: [], topBars: [], documents: [], dialogs: [], inputDialogs: [], confirmations: [], messages: [], emojiPickers: [], nativeMenus: [], menus: [], commands: [], workspaces: [], mounts: [], unmounts: [], saved: [], settingsOpened: 0};
     let activeEditor = null;
+    let activeTab = null;
     let allEditors = [];
     let allTabs = [];
     let storedSettings = settings;
@@ -64,6 +65,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         },
         getFrontend: () => frontend,
         getActiveEditor: () => activeEditor,
+        getActiveTab: () => activeTab,
         getAllEditor: () => allEditors,
         getAllTabs: () => allTabs,
         openInputDialog: options => calls.inputDialogs.push(options),
@@ -104,7 +106,7 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
     await plugin.onload();
     plugin.store.start = () => {};
     return {plugin, calls, dom, setFetch: fetch => { context.fetch = fetch; }, setActiveEditor: value => { activeEditor = value; },
-        setAllEditors: value => { allEditors = value; }, setAllTabs: value => { allTabs = value; },
+        setActiveTab: value => { activeTab = value; }, setAllEditors: value => { allEditors = value; }, setAllTabs: value => { allTabs = value; },
         setStoredSettings: value => { storedSettings = value; }};
 }
 
@@ -647,6 +649,150 @@ test("locating in the narrow tree reveals the editor document without navigating
     view.updateLayout(960);
     assert.equal(locate.nextElementSibling, view.densityToggle);
     assert.equal(locate.hidden, false);
+});
+
+async function focusFixture(t, settings = {}) {
+    const host = await pluginFor("desktop", {expanded: ["box:/"], ...settings});
+    const {plugin, calls, dom, setActiveEditor} = host;
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {store} = plugin;
+    const {document} = dom.window;
+    const docs = ["menu", "cards", "editor"].map(id => ({
+        id, notebookId: "box", path: "/" + id + ".sy", title: id, subFileCount: 1,
+    }));
+    store.setNotebooks([{id: "box", name: "Notebook"}]);
+    store.api.childrenWithMetadata = async (notebookId, path) => path === "/" ? docs : [
+        {id: "child", notebookId, path: path.slice(0, -3) + "/child.sy", title: "Child"},
+    ];
+    store.api.blockInfo = async id => ({box: "box", path: "/" + id + ".sy", rootID: id, rootTitle: id});
+    store.api.preview = async () => ({content: ""});
+    await store.loadBranch("box", "/");
+    await store.select(store.documentSelection(docs[1]));
+    setActiveEditor({protyle: {block: {rootID: "editor"}, notebookId: "box"}});
+    const mount = type => {
+        const root = document.body.appendChild(document.createElement("div"));
+        plugin.mount(root, type);
+        return plugin.views.get(root);
+    };
+    const command = calls.commands.find(item => item.langKey === "focusDocumentTree");
+    assert.equal(command.hotkey, "⌥⌘J");
+    return {...host, store, document, mount, focus: command.callback};
+}
+
+test("the focus shortcut uses the open tree row menu before the card path or editor", async t => {
+    const {store, mount, focus, calls} = await focusFixture(t);
+    const view = mount("dock");
+    view.setTreeVisible(true);
+    const trigger = view.tree.querySelector('[data-tree-key="box:/menu.sy"] .ct-tree-menu');
+    trigger.click();
+    assert.equal(view.contextMenu.hidden, false);
+    await focus();
+    assert.equal(store.treeFocusRoot.id, "menu");
+    assert.equal(view.contextMenu.hidden, true);
+    assert.equal(view.treeMenuDoc, null);
+    assert.equal(trigger.getAttribute("aria-expanded"), "false");
+    assert.equal(store.selection.id, "cards");
+    assert.equal(calls.workspaces.length, 0);
+    store.exitTreeFocus();
+    view.tree.querySelector('[data-tree-key="box:/menu.sy"] .ct-tree-menu').click();
+    view.hideContextMenu();
+    view.scroller.focus();
+    await focus();
+    assert.equal(store.treeFocusRoot.id, "cards");
+});
+
+test("an active card tab focuses its parent and keeps filters, scroll and cards intact", async t => {
+    const {store, mount, focus, setActiveTab} = await focusFixture(t);
+    const view = mount("tab");
+    setActiveTab({model: {element: view.root}});
+    view.setTreeVisible(false);
+    view.search.value = "Child";
+    view.updateFilter();
+    view.scroller.scrollTop = 67;
+    const card = view.grid.querySelector(".ct-card");
+    assert.ok(card);
+    await focus({focus: "global"});
+    assert.equal(store.treeFocusRoot.id, "cards");
+    assert.equal(view.treeVisible, true);
+    assert.equal(view.query, "Child");
+    assert.equal(view.scroller.scrollTop, 67);
+    assert.equal(view.grid.querySelector(".ct-card"), card);
+});
+
+test("the focused pane distinguishes a compact card dock from the active document tab", async t => {
+    const {store, mount, focus, document, setActiveTab, calls} = await focusFixture(t);
+    const dock = mount("dock");
+    dock.updateLayout(380);
+    const hidden = mount("tab");
+    hidden.root.classList.add("fn__none");
+    const editor = document.body.appendChild(document.createElement("div"));
+    editor.className = "protyle";
+    editor.tabIndex = 0;
+    setActiveTab({model: {editor: {protyle: {block: {rootID: "split"}, notebookId: "box"}}}});
+    dock.scroller.focus();
+    await focus({focus: "dock", dock: dock.root});
+    assert.equal(store.treeFocusRoot.id, "cards");
+    assert.equal(dock.treeVisible, true);
+    dock.setTreeVisible(false);
+    editor.focus();
+    await focus();
+    assert.equal(store.treeFocusRoot.id, "split");
+    assert.equal(store.selection.id, "cards");
+    assert.equal(document.activeElement, editor);
+    assert.equal(dock.treeVisible, true);
+    assert.equal(calls.workspaces.length, 0);
+});
+
+test("a native tree More menu targets its own row and cannot mask the editor once closed", async t => {
+    const {store, mount, focus, document, dom} = await focusFixture(t);
+    const view = mount("tab");
+    const tree = document.body.appendChild(document.createElement("div"));
+    tree.className = "sy__file";
+    tree.innerHTML = '<ul data-url="box"><li data-type="navigation-file" data-node-id="menu">' +
+        '<span class="b3-list-item__text">menu</span><button data-type="more-file"></button></li></ul>';
+    const menu = {
+        data: tree.querySelector("button"), element: document.createElement("div"),
+        remove() { this.element.classList.add("fn__none"); },
+    };
+    menu.element.dataset.from = "tree-doc";
+    dom.window.siyuan = {menus: {menu}};
+    await focus();
+    assert.equal(store.treeFocusRoot.id, "menu");
+    assert.equal(store.selection.id, "menu");
+    assert.ok(menu.element.classList.contains("fn__none"));
+    await focus();
+    assert.equal(store.treeFocusRoot.id, "editor");
+    assert.equal(view.treeVisible, true);
+});
+
+test("editor focus opens the workspace with the captured root when no card view is visible", async t => {
+    const {store, mount, focus, calls, plugin, document} = await focusFixture(t, {treeVisibility: {"tab-wide": false}});
+    mount("dock").root.hidden = true;
+    const expanded = [...store.expanded];
+    await focus({focus: "editor", protyle: {block: {rootID: "root", id: "block"}, notebookId: "box"}});
+    assert.equal(calls.workspaces.length, 1);
+    assert.equal(store.treeFocusRoot.id, "root");
+    assert.equal(store.selection.id, "root");
+    const element = document.body.appendChild(document.createElement("div"));
+    calls.workspaces[0].afterOpen({element});
+    assert.equal(plugin.views.get(element).treeVisible, true);
+    assert.ok(element.querySelector('[data-tree-key="box:/root.sy"]'));
+    store.exitTreeFocus();
+    assert.deepEqual([...store.expanded], expanded);
+});
+
+test("invalid focus targets leave the current focus alone and never open the workspace", async t => {
+    const {store, focus, setActiveEditor, calls} = await focusFixture(t);
+    await store.focusDocumentTree(store.selection);
+    setActiveEditor(null);
+    await focus();
+    assert.match(calls.messages.at(-1).message, /没有可聚焦/);
+    setActiveEditor({protyle: {block: {rootID: "locked"}, notebookId: "closed"}});
+    store.api.blockInfo = async () => ({box: "closed", path: "/locked.sy", rootID: "locked"});
+    await focus();
+    assert.match(calls.messages.at(-1).message, /已解锁/);
+    assert.equal(store.treeFocusRoot.id, "cards");
+    assert.equal(calls.workspaces.length, 0);
 });
 
 test("current-document locate, rename, delete confirmation and native-menu actions use SiYuan APIs", async t => {

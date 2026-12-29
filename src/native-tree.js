@@ -19,6 +19,13 @@ export function nativeTreeDocument(target) {
     return {id, notebookId};
 }
 
+export function nativeTreeMenuDocument(menu) {
+    if (menu?.element?.dataset.from !== "tree-doc" || menu.element.classList.contains("fn__none")) return null;
+    const row = menu.data?.closest?.(".sy__file li[data-type='navigation-file']");
+    if (!row?.isConnected) return null;
+    return nativeTreeDocument(row.querySelector(".b3-list-item__text"));
+}
+
 export function nativeTreeSelection(target) {
     if (!target?.closest) return null;
     const label = target.closest(".b3-list-item__text");

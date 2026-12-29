@@ -11,6 +11,7 @@ test("document actions and location use the matching kernel endpoints", async ()
     });
 
     await api.blockInfo("doc-id");
+    await api.blockInfo("doc-id", undefined, "box");
     await api.renameDoc("box", "/note.sy", "Renamed");
     await api.removeDoc("box", "/note.sy");
     await api.updatePinnedDoc("doc-id", true);
@@ -26,6 +27,7 @@ test("document actions and location use the matching kernel endpoints", async ()
 
     assert.deepEqual(requests, [
         {endpoint: "/api/block/getBlockInfo", body: {id: "doc-id"}},
+        {endpoint: "/api/block/getBlockInfo", body: {id: "doc-id", notebook: "box"}},
         {endpoint: "/api/filetree/renameDoc", body: {notebook: "box", path: "/note.sy", title: "Renamed"}},
         {endpoint: "/api/filetree/removeDoc", body: {notebook: "box", path: "/note.sy"}},
         {endpoint: "/api/filetree/updatePinnedDocs", body: {ids: ["doc-id"], action: "pin"}},

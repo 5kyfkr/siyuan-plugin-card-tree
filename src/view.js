@@ -1267,6 +1267,7 @@ export class CardTreeView {
             return;
         }
         this.contextMenu.hidden = false;
+        this.treeMenuDoc = items.some(item => item.action === "focus-tree") ? doc : null;
         this.contextMenu.scrollTop = 0;
         const bounds = this.root.getBoundingClientRect();
         const menuWidth = this.contextMenu.offsetWidth || 132;
@@ -1381,6 +1382,7 @@ export class CardTreeView {
         this.hideBookmarkSubmenu();
         this.contextMenu.hidden = true;
         this.contextMenuDoc = null;
+        this.treeMenuDoc = null;
         this.contextMenuTrigger = null;
         trigger?.setAttribute("aria-expanded", "false");
         if (restoreFocus) trigger?.focus({preventScroll: true});
@@ -2126,7 +2128,7 @@ export class CardTreeView {
             row?.focus({preventScroll: true});
         }
         if (!focusOnly) this.syncTreeSections();
-        else if (enteringFocus || changingFocusRoot || exitingFocus) this.syncNotebookSection();
+        else this.syncNotebookSection();
         if (enteringFocus || changingFocusRoot) {
             // Keep the sidebar in place whenever the focus bar and root already fit.
             const top = this.treeFocusBar.offsetTop - sidebarScroll.offsetTop;
@@ -2441,6 +2443,10 @@ export class CardTreeView {
         }
     }
 
+    get notebooksVisible() {
+        return this.store.treeSectionVisibility.notebooks || Boolean(this.store.treeFocusRoot);
+    }
+
     syncTreeSections() {
         if (this.pendingTreeCollapse) this.renderTree();
         const scroll = this.treePane.querySelector(".ct-tree-scroll");
@@ -2450,7 +2456,8 @@ export class CardTreeView {
             const available = name === "calendar"
                 ? section.dataset.available === "true"
                 : !["pinned", "recent"].includes(name) || section.dataset.empty === "false";
-            const visible = name === "calendar" ? available && this.calendarVisible : this.store.treeSectionVisibility[name] && available;
+            const visible = name === "calendar" ? available && this.calendarVisible :
+                name === "notebooks" ? this.notebooksVisible : this.store.treeSectionVisibility[name] && available;
             section.hidden = !visible;
             if (name === "calendar") continue;
             const toggle = section.querySelector(".ct-tree-section-toggle");
@@ -2462,8 +2469,7 @@ export class CardTreeView {
                 if (this.pendingTreeCollapse && !this.sectionAnimations.size) this.renderTree();
             });
         }
-        this.notebookToggle.hidden = !this.store.treeSectionVisibility.notebooks || this.treeSections.notebooks.hidden ||
-            !this.store.treeSections.notebooks;
+        this.notebookToggle.hidden = this.treeSections.notebooks.hidden || !this.store.treeSections.notebooks;
         this.syncArkeTools();
         this.revealPendingTreeDocument();
     }
@@ -2536,7 +2542,7 @@ export class CardTreeView {
 
     syncNotebookSection() {
         const section = this.treeSections.notebooks;
-        const visible = this.store.treeSectionVisibility.notebooks;
+        const visible = this.notebooksVisible;
         const open = this.store.treeSections.notebooks;
         section.hidden = !visible;
         const toggle = section.querySelector(".ct-tree-section-toggle");
