@@ -652,7 +652,7 @@ test("locating in the narrow tree reveals the editor document without navigating
 });
 
 async function focusFixture(t, settings = {}) {
-    const host = await pluginFor("desktop", {expanded: ["box:/"], ...settings});
+    const host = await pluginFor("desktop", {expanded: ["box:/"], calendar: {enabled: false}, ...settings});
     const {plugin, calls, dom, setActiveEditor} = host;
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
     const {store} = plugin;
@@ -693,7 +693,11 @@ test("the focus shortcut uses the open tree row menu before the card path or edi
     assert.equal(trigger.getAttribute("aria-expanded"), "false");
     assert.equal(store.selection.id, "cards");
     assert.equal(calls.workspaces.length, 0);
-    store.exitTreeFocus();
+    view.tree.querySelector('[data-tree-key="box:/menu/child.sy"] .ct-tree-menu').click();
+    await focus();
+    assert.equal(store.treeFocusRoot.id, "child", "an open row menu overrides the visible focus");
+    await focus();
+    assert.equal(store.treeFocusRoot, null);
     view.tree.querySelector('[data-tree-key="box:/menu.sy"] .ct-tree-menu').click();
     view.hideContextMenu();
     view.scroller.focus();
@@ -717,6 +721,87 @@ test("an active card tab focuses its parent and keeps filters, scroll and cards 
     assert.equal(view.query, "Child");
     assert.equal(view.scroller.scrollTop, 67);
     assert.equal(view.grid.querySelector(".ct-card"), card);
+    await focus({focus: "global"});
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(view.treeVisible, true);
+    assert.equal(view.scroller.scrollTop, 67);
+    assert.equal(view.grid.querySelector(".ct-card"), card);
+});
+
+test("a visible focused dock exits from the editor and restores the tree without stealing focus", async t => {
+    const {store, mount, focus, document, calls} = await focusFixture(t);
+    const dock = mount("dock");
+    dock.setTreeVisible(true);
+    const sidebar = dock.treePane.querySelector(".ct-sidebar-scroll");
+    sidebar.scrollTop = 81;
+    const expanded = [...store.expanded];
+    const editor = document.body.appendChild(document.createElement("textarea"));
+    editor.className = "protyle";
+    editor.focus();
+    await focus({focus: "editor"});
+    assert.equal(store.treeFocusRoot.id, "editor");
+    sidebar.scrollTop = 11;
+    await focus({focus: "editor", protyle: {block: {rootID: "other"}, notebookId: "box"}});
+    assert.equal(store.treeFocusRoot, null);
+    assert.deepEqual([...store.expanded], expanded);
+    assert.equal(sidebar.scrollTop, 81);
+    assert.equal(dock.treeVisible, true);
+    assert.equal(store.selection.id, "cards");
+    assert.equal(document.activeElement, editor);
+    assert.equal(calls.workspaces.length, 0);
+    assert.deepEqual(calls.messages, []);
+});
+
+test("only a revealed floating dock can exit focus, even with no active editor", async t => {
+    const {store, mount, focus, document, calls, setActiveEditor} = await focusFixture(t);
+    const dock = mount("dock");
+    dock.setTreeVisible(true);
+    const panel = document.body.appendChild(document.createElement("div"));
+    panel.className = "layout--float";
+    panel.append(dock.root);
+    const tab = mount("tab");
+    tab.setTreeVisible(true);
+    tab.root.classList.add("fn__none");
+    await store.focusDocumentTree(store.selection);
+    // During the closing transition the panel is still painted, but SiYuan has requested opacity 0.
+    dock.root.checkVisibility = () => true;
+    panel.style.opacity = "0";
+    await focus({focus: "editor"});
+    assert.equal(store.treeFocusRoot.id, "editor");
+    await focus({focus: "editor", protyle: {block: {rootID: "other"}, notebookId: "box"}});
+    assert.equal(store.treeFocusRoot.id, "other");
+    assert.equal(store.selection.id, "cards");
+    assert.equal(calls.workspaces.length, 0);
+    assert.equal(panel.style.opacity, "0");
+    panel.style.opacity = "1";
+    setActiveEditor(null);
+    await focus();
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(panel.style.opacity, "1");
+    assert.equal(dock.treeVisible, true);
+    assert.equal(calls.workspaces.length, 0);
+    assert.deepEqual(calls.messages, []);
+});
+
+test("holding a remapped focus shortcut toggles only once per press", async t => {
+    const {store, mount, focus, dom, document} = await focusFixture(t);
+    mount("dock").setTreeVisible(true);
+    let result;
+    dom.window.addEventListener("keydown", () => { result = focus({source: "shortcut", focus: "editor"}); });
+    const press = repeat => {
+        document.body.dispatchEvent(new dom.window.KeyboardEvent("keydown", {key: "k", repeat, bubbles: true}));
+        return result;
+    };
+    await press(false);
+    assert.equal(store.treeFocusRoot.id, "editor");
+    await press(true);
+    assert.equal(store.treeFocusRoot.id, "editor");
+    await press(false);
+    assert.equal(store.treeFocusRoot, null);
+    await press(true);
+    assert.equal(store.treeFocusRoot, null);
+    await focus({source: "commandPanel"});
+    assert.equal(store.treeFocusRoot.id, "editor");
 });
 
 test("the focused pane distinguishes a compact card dock from the active document tab", async t => {
@@ -756,29 +841,48 @@ test("a native tree More menu targets its own row and cannot mask the editor onc
     };
     menu.element.dataset.from = "tree-doc";
     dom.window.siyuan = {menus: {menu}};
+    await store.focusDocumentTree(store.selection);
     await focus();
     assert.equal(store.treeFocusRoot.id, "menu");
     assert.equal(store.selection.id, "menu");
     assert.ok(menu.element.classList.contains("fn__none"));
     await focus();
+    assert.equal(store.treeFocusRoot, null);
+    await focus();
     assert.equal(store.treeFocusRoot.id, "editor");
     assert.equal(view.treeVisible, true);
 });
 
-test("editor focus opens the workspace with the captured root when no card view is visible", async t => {
-    const {store, mount, focus, calls, plugin, document} = await focusFixture(t, {treeVisibility: {"tab-wide": false}});
-    mount("dock").root.hidden = true;
+test("editor focus stays in the background when every card view is hidden", async t => {
+    const {store, mount, focus, calls} = await focusFixture(t, {treeVisibility: {"tab-wide": false}});
+    const dock = mount("dock");
+    dock.root.hidden = true;
+    const tab = mount("tab");
+    tab.root.classList.add("fn__none");
     const expanded = [...store.expanded];
     await focus({focus: "editor", protyle: {block: {rootID: "root", id: "block"}, notebookId: "box"}});
-    assert.equal(calls.workspaces.length, 1);
+    assert.equal(calls.workspaces.length, 0);
     assert.equal(store.treeFocusRoot.id, "root");
-    assert.equal(store.selection.id, "root");
-    const element = document.body.appendChild(document.createElement("div"));
-    calls.workspaces[0].afterOpen({element});
-    assert.equal(plugin.views.get(element).treeVisible, true);
-    assert.ok(element.querySelector('[data-tree-key="box:/root.sy"]'));
+    assert.equal(store.selection.id, "cards");
+    assert.equal(dock.root.hidden, true);
+    assert.equal(tab.root.classList.contains("fn__none"), true);
+    assert.equal(tab.treeVisible, false);
+    assert.deepEqual(calls.documents, []);
+    assert.deepEqual(calls.messages, []);
     store.exitTreeFocus();
     assert.deepEqual([...store.expanded], expanded);
+});
+
+test("the focus shortcut never opens a workspace when no card view has been mounted", async t => {
+    const {store, focus, calls, plugin} = await focusFixture(t);
+    await focus({focus: "editor"});
+    assert.equal(store.treeFocusRoot.id, "editor");
+    assert.equal(store.selection.id, "cards");
+    assert.equal(plugin.views.size, 0);
+    assert.equal(calls.workspaces.length, 0);
+    assert.deepEqual(calls.dialogs, []);
+    assert.deepEqual(calls.documents, []);
+    assert.deepEqual(calls.messages, []);
 });
 
 test("invalid focus targets leave the current focus alone and never open the workspace", async t => {

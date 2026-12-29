@@ -381,6 +381,9 @@ export default class CardTreePlugin extends Plugin {
         this.addCommand({langKey: "locateCurrentDocument", langText: "定位当前文档", callback: () => this.locateCurrentDocument()});
         this.addCommand({langKey: "focusDocumentTree", langText: this.i18n?.focusDocumentTree || "聚焦到当前文档",
             hotkey: "⌥⌘J", callback: context => this.focusCurrentDocument(context)});
+        // SiYuan dispatches shortcuts on keydown but omits the event from the command context.
+        this.onShortcutKeydown = event => { this.shortcutRepeating = event.repeat; };
+        window.addEventListener("keydown", this.onShortcutKeydown, true);
         this.onNativeClick = event => {
             if (event.button || event.ctrlKey || event.metaKey || event.altKey || event.shiftKey || !this.views.size) return;
             const selection = nativeTreeSelection(event.target);
@@ -762,6 +765,7 @@ export default class CardTreePlugin extends Plugin {
             menu.remove();
             return {doc: nativeDoc};
         }
+        if (this.store.treeFocusRoot && views.some(view => view.treeVisible)) return {exit: true};
 
         const tab = getActiveTab?.();
         const active = document.activeElement;
@@ -784,11 +788,18 @@ export default class CardTreePlugin extends Plugin {
     }
 
     async focusCurrentDocument(context) {
-        if (this.disposed) return;
+        if (this.disposed || (context?.source === "shortcut" && this.shortcutRepeating)) return;
         const views = [...this.views.values()].filter(({root}) => root.isConnected &&
             !root.closest("[hidden], .fn__none, [inert]") &&
+            // SiYuan sets the target opacity before the floating panel finishes sliding off screen.
+            root.closest(".layout--float")?.style.opacity !== "0" &&
             root.checkVisibility?.({checkOpacity: true, checkVisibilityCSS: true}) !== false);
         const target = this.treeFocusTarget(views, context);
+        if (target?.exit) {
+            this.cancelActiveTabFollow();
+            this.store.exitTreeFocus();
+            return;
+        }
         if (!target || target.doc.id === target.doc.notebookId) {
             showMessage("当前没有可聚焦的文档", 2500, "info");
             return;
@@ -799,17 +810,13 @@ export default class CardTreePlugin extends Plugin {
             this.storeStartPromise ||= this.store.start();
             await this.storeStartPromise;
             if (this.disposed || view?.destroyed) return;
-            const focused = await this.store.focusDocumentTree(target.doc, {selectDocument: !target.cards && !view?.dock});
+            const focused = await this.store.focusDocumentTree(target.doc, {selectDocument: Boolean(view) && !target.cards && !view.dock});
             if (this.disposed || view?.destroyed) return;
             if (!focused) {
                 showMessage("未能聚焦，请确认文档所在笔记本已打开且已解锁", 3500, "info");
                 return;
             }
-            const reveal = current => {
-                if (current && !current.treeVisible) current.setTreeVisible(true);
-            };
-            if (view) reveal(view);
-            else this.openWorkspace(reveal);
+            if (view && !view.treeVisible) view.setTreeVisible(true);
         } catch (error) {
             if (!this.disposed && error.name !== "AbortError") showMessage("聚焦文档失败：" + error.message, 5000, "error");
         }
@@ -1307,6 +1314,7 @@ export default class CardTreePlugin extends Plugin {
             this.pinsSocket = null;
         }
         document.removeEventListener("click", this.onNativeClick, true);
+        if (this.onShortcutKeydown) window.removeEventListener("keydown", this.onShortcutKeydown, true);
         if (this.onTabContextMenu) window.removeEventListener("contextmenu", this.onTabContextMenu, true);
         if (this.onCommonMenuOpen) this.eventBus.off("common-menu-open", this.onCommonMenuOpen);
         if (this.onWS) this.eventBus.off("ws-main", this.onWS);
