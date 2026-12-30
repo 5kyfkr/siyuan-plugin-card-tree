@@ -279,6 +279,7 @@ export class CardTreeView {
         this.treeFocusBar = root.querySelector(".ct-tree-focus-bar");
         this.treeFocusLabel = root.querySelector(".ct-tree-focus-label");
         this.treeFocusScrollTop = null;
+        this.showLocatedNotebook = false;
         this.renderedTreeFocusKey = null;
         root.querySelector(".ct-tree-focus-exit").addEventListener("click", () => this.store.exitTreeFocus());
         this.pinned = root.querySelector(".ct-pinned");
@@ -649,6 +650,7 @@ export class CardTreeView {
             }
             const position = change.selection && this.transitionPosition(this.renderedSelection, this.store.selection, change.returning);
             if (change.selection) {
+                this.showLocatedNotebook = false;
                 this.clearBookmarkGroup();
                 if (this.calendarPrototype?.activitySelection) {
                     this.calendarPrototype.activitySelection = null;
@@ -1105,6 +1107,10 @@ export class CardTreeView {
         const toggle = this.root.querySelector(".ct-tree-toggle");
         toggle.setAttribute("aria-expanded", String(this.treeVisible));
         this.treePane.hidden = !this.treeVisible;
+        if (!this.treeVisible && this.showLocatedNotebook) {
+            this.showLocatedNotebook = false;
+            this.syncNotebookSection();
+        }
         if (this.treeVisible) this.revealTreeRow();
         const label = this.narrowView ? (this.treeVisible ? "返回卡片" : "打开文档树") : "切换文档树";
         toggle.setAttribute("aria-label", label);
@@ -1458,8 +1464,7 @@ export class CardTreeView {
             if (notebook) await this.store.select(this.store.notebookSelection(notebook));
             return;
         }
-        const depth = (doc.path || `/${doc.id}.sy`).split("/").filter(Boolean).length;
-        if (doc.id && depth < this.store.minCardEntryDepth) {
+        if (doc.id && this.store.isBelowCardEntryDepth(doc.path)) {
             return this.actions.open(doc.id, this.dock);
         }
         if (!doc.id || doc.folder || doc.subFileCount > 0) {
@@ -2401,6 +2406,15 @@ export class CardTreeView {
     }
 
     focusTreeDocument(doc, {focus = true} = {}) {
+        // A manual locate may reveal a hidden section for this view without changing sidebar preferences.
+        if (focus) {
+            this.pendingTreeDocument = null;
+            if (!this.treeVisible) this.setTreeVisible(true);
+            if (!this.notebooksVisible) {
+                this.showLocatedNotebook = true;
+                this.syncNotebookSection();
+            }
+        }
         const key = documentKey(doc.notebookId, doc.path);
         const row = [...this.tree.querySelectorAll("[data-tree-key]")].find(item => item.dataset.treeKey === key);
         if (!row || row.closest("[hidden]") || row.closest("[inert]") || !this.treeVisible) {
@@ -2444,7 +2458,7 @@ export class CardTreeView {
     }
 
     get notebooksVisible() {
-        return this.store.treeSectionVisibility.notebooks || Boolean(this.store.treeFocusRoot);
+        return this.store.treeSectionVisibility.notebooks || Boolean(this.store.treeFocusRoot) || this.showLocatedNotebook;
     }
 
     syncTreeSections() {
@@ -2788,7 +2802,10 @@ export class CardTreeView {
             row.append(marker);
         }
         const treeIcon = doc.locked ? icon("iconLock") : doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
-        row.append(treeIcon, element("span", "ct-tree-text", doc.title));
+        const text = element("span", "ct-tree-text", doc.title);
+        const canOpenWithModifier = Boolean(doc.id && !doc.locked && !doc.unavailable && !isNotebookDocument(doc));
+        if (canOpenWithModifier) text.title = "Ctrl + 点击打开正文（macOS：⌘ + 点击）";
+        row.append(treeIcon, text);
         if (!tile && doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
         if (!pinnedRoot && this.pinnedDocIds.has(doc.id)) row.append(pinIndicator());
         if (!doc.locked && (doc.id || path === "/")) {
@@ -2806,6 +2823,14 @@ export class CardTreeView {
             else if (pinnedRoot) this.actions.open(doc.id, this.dock);
             else this.run(() => this.selectTreeDoc(doc));
         };
+        if (canOpenWithModifier) {
+            text.addEventListener("click", event => {
+                if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return;
+                event.preventDefault();
+                event.stopPropagation();
+                this.actions.open(doc.id, this.dock);
+            });
+        }
         row.addEventListener("click", activate);
         row.addEventListener("keydown", event => {
             if (event.target !== row) return;

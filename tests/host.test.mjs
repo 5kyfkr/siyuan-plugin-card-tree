@@ -575,6 +575,26 @@ test("minimum card entry depth is configurable and persists across reloads", asy
     assert.equal(getSelect(restored.plugin).value, "3");
 });
 
+test("current document location defaults to the card entry depth and remembers both fixed modes", async t => {
+    const getSelect = plugin => plugin.setting.items.find(item => item.title === "当前文档定位方式").createActionElement();
+    const {plugin, calls, dom} = await pluginFor("desktop", {minCardEntryDepth: 4});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const select = getSelect(plugin);
+    assert.equal(select.value, "depth");
+    assert.deepEqual(Array.from(select.options, option => option.textContent),
+        ["按卡片页进入层级定位", "始终定位到文档树", "始终定位到卡片"]);
+    for (const mode of ["tree", "card", "depth"]) {
+        select.value = mode;
+        select.dispatchEvent(new dom.window.Event("change"));
+        await plugin.flushSettings();
+        assert.equal(calls.saved.at(-1).data.locateMode, mode);
+        assert.equal(calls.saved.at(-1).data.minCardEntryDepth, 4);
+    }
+    const restored = await pluginFor("mobile", calls.saved[0].data);
+    t.after(async () => { await restored.plugin.onunload(); restored.dom.window.close(); });
+    assert.equal(getSelect(restored.plugin).value, "tree");
+});
+
 test("switching SiYuan document tabs follows the tree without changing card selection or editor focus", async t => {
     const {plugin, dom} = await pluginFor("desktop", {followActiveTab: true});
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -607,8 +627,8 @@ test("switching SiYuan document tabs follows the tree without changing card sele
     assert.equal(plugin.store.selection, selection);
 });
 
-test("locating in the narrow tree reveals the editor document without navigating the cards", async t => {
-    const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop", {treeSections: {notebooks: false}});
+test("tree mode reveals the editor document in the narrow tree without navigating the cards", async t => {
+    const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop", {locateMode: "tree", treeSections: {notebooks: false}});
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
     const {store} = plugin;
     const parent = {id: "a", title: "Parent", notebookId: "box", path: "/a.sy", subFileCount: 1};
@@ -678,6 +698,125 @@ async function focusFixture(t, settings = {}) {
     assert.equal(command.hotkey, "⌥⌘J");
     return {...host, store, document, mount, focus: command.callback};
 }
+
+test("the narrow dock locate button and command use the document's own depth to switch between tree and cards", async t => {
+    const {store, mount, calls, setActiveEditor} = await focusFixture(t, {minCardEntryDepth: 4});
+    const docs = [];
+    for (let depth = 1; depth <= 6; depth++) {
+        const id = "d" + depth;
+        const path = "/" + [...docs.map(doc => doc.id), id].join("/") + ".sy";
+        docs.push({id, notebookId: "box", path, title: id, subFileCount: depth < 6 ? 1 : 0});
+    }
+    let lookups = 0;
+    store.api.blockInfo = async id => {
+        lookups++;
+        return {box: "box", path: docs.find(doc => doc.id === id).path};
+    };
+    store.api.childrenWithMetadata = async (_, path) => [docs[docs.findIndex(doc => doc.path === path) + 1]];
+    const view = mount("dock");
+    view.updateLayout(390);
+    view.search.value = "Child";
+    view.updateFilter();
+    const selection = store.selection;
+    const locate = calls.commands.find(item => item.langKey === "locateCurrentDocument").callback;
+    const activate = id => setActiveEditor({protyle: {block: {rootID: id}, notebookId: "box"}});
+    activate("d2");
+    await locate();
+    assert.equal(view.treeVisible, true);
+    assert.equal(view.tree.querySelector(".ct-tree-row--target")?.dataset.treeKey, "box:/d1/d2.sy");
+    assert.equal(store.selection, selection);
+    assert.equal(view.search.value, "Child");
+    for (const depth of [4, 6]) {
+        activate("d" + depth);
+        await locate();
+        assert.equal(view.treeVisible, false);
+        assert.equal(store.selection.id, "d" + (depth - 1));
+        assert.equal(view.grid.querySelector(".ct-card--target")?.dataset.docId, "d" + depth);
+    }
+    for (const depth of [2, 4, 6]) {
+        activate("d" + depth);
+        view.setTreeVisible(true);
+        assert.equal(view.locateCurrent.hidden, false);
+        view.locateCurrent.click();
+        await new Promise(setImmediate);
+        if (depth === 2) {
+            assert.equal(view.treeVisible, true);
+            assert.equal(view.tree.querySelector(".ct-tree-row--target")?.dataset.treeKey, "box:/d1/d2.sy");
+            assert.equal(store.selection.id, "d5");
+        } else {
+            assert.equal(view.root.dataset.treeVisible, "false");
+            assert.equal(view.treePane.hidden, true);
+            assert.equal(store.selection.id, "d" + (depth - 1));
+            assert.equal(view.grid.querySelector(".ct-card--target")?.dataset.docId, "d" + depth);
+        }
+    }
+    assert.equal(lookups, 6);
+    assert.deepEqual(calls.documents, []);
+    assert.deepEqual(calls.messages, []);
+});
+
+test("fixed location modes apply to both toolbar buttons and the narrow card menu", async t => {
+    const {store, mount, calls, setActiveEditor, setAllEditors} = await focusFixture(t, {locateMode: "tree", minCardEntryDepth: 1});
+    const view = mount("dock");
+    view.updateLayout(960);
+    const selection = store.selection;
+    await store.focusDocumentTree(selection, {selectDocument: false});
+    view.locateCurrent.click();
+    await new Promise(setImmediate);
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(store.selection, selection);
+    assert.equal(view.treeVisible, true);
+    assert.equal(view.tree.querySelector(".ct-tree-row--target")?.dataset.treeKey, "box:/editor.sy");
+
+    store.setMinCardEntryDepth(4);
+    store.setLocateMode("card");
+    view.updateLayout(390);
+    view.setTreeVisible(true);
+    view.locateCurrent.click();
+    await new Promise(setImmediate);
+    assert.equal(view.treeVisible, false);
+    assert.equal(view.treePane.hidden, true);
+    assert.equal(store.selection.path, "/");
+    assert.equal(view.grid.querySelector(".ct-card--target")?.dataset.docId, "editor");
+
+    store.setLocateMode("tree");
+    setActiveEditor(null);
+    setAllEditors([{protyle: {block: {rootID: "menu"}, model: {parent: {headElement: {dataset: {activetime: "1"}}}}}}]);
+    view.locateMobile.click();
+    await new Promise(setImmediate);
+    assert.equal(view.treeVisible, true);
+    assert.equal(view.tree.querySelector(".ct-tree-row--target")?.dataset.treeKey, "box:/menu.sy");
+    assert.deepEqual(calls.messages, []);
+});
+
+test("manual locate reveals a hidden notebook section in the visible panel without changing its preference", async t => {
+    const {store, mount, calls, setActiveEditor} = await focusFixture(t, {
+        treeSectionVisibility: {notebooks: false}, minCardEntryDepth: 2,
+    });
+    const tab = mount("tab");
+    tab.root.hidden = true;
+    const dock = mount("dock");
+    dock.updateLayout(390);
+    const locate = calls.commands.find(item => item.langKey === "locateCurrentDocument").callback;
+    await locate();
+    assert.equal(dock.treeSections.notebooks.hidden, false);
+    assert.equal(dock.tree.querySelector(".ct-tree-row--target")?.dataset.treeKey, "box:/editor.sy");
+    assert.equal(store.settings().treeSectionVisibility.notebooks, false);
+    assert.equal(tab.treeSections.notebooks.hidden, true);
+    assert.equal(calls.workspaces.length, 0);
+    dock.setTreeVisible(false);
+    assert.equal(dock.treeSections.notebooks.hidden, true);
+
+    dock.root.hidden = true;
+    await locate();
+    assert.equal(calls.workspaces.length, 1);
+    setActiveEditor(null);
+    tab.root.hidden = false;
+    calls.workspaces[0].afterOpen({element: tab.root});
+    await new Promise(setImmediate);
+    assert.equal(tab.tree.querySelector(".ct-tree-row--target")?.dataset.treeKey, "box:/editor.sy");
+    assert.deepEqual(calls.messages, []);
+});
 
 test("the focus shortcut uses the open tree row menu before the card path or editor", async t => {
     const {store, mount, focus, calls} = await focusFixture(t);

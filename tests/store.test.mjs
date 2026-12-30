@@ -451,6 +451,25 @@ test("locating a document loads and expands only its ancestor branches", async (
     assert.equal(store.expanded.has("box:/a.sy"), true);
 });
 
+test("depth-based locate respects tree focus, and only successful manual jumps outside it exit focus", async () => {
+    const store = new CardTreeStore(tabFollowAPI(), {minCardEntryDepth: 4, locateMode: "invalid"});
+    await store.start();
+    assert.equal(store.locateMode, "depth");
+    await store.focusDocumentTree(store.cards[0]);
+    const selection = store.selection;
+    assert.equal((await store.locateDocument("leaf", "box")).treeOnly, true);
+    assert.equal(store.treeFocusRoot.id, "a");
+    assert.equal(await store.locateDocument("missing", "box"), null);
+    assert.equal(store.treeFocusRoot.id, "a");
+    await store.locateDocument("c1", "other", {treeOnly: true, followTab: true});
+    assert.equal(store.treeFocusRoot.id, "a");
+    await store.locateDocument("b1", "box");
+    assert.equal(store.treeFocusRoot, null);
+    assert.equal(store.expanded.has("box:/b.sy"), true);
+    assert.equal(store.selection, selection);
+    store.dispose();
+});
+
 test("a stale current-tab locate stops before expanding an outdated path", async () => {
     const api = fakeAPI();
     let resolveInfo;
@@ -595,6 +614,12 @@ test("locating the notebook document resolves to the notebook root card branch",
     assert.equal(target.path, "/");
     assert.equal(store.expanded.has("box:/"), true);
     assert.deepEqual(store.branches.get("box:/").map(doc => doc.id), ["a", "b"]);
+    await store.select(store.documentSelection(store.cards[0]));
+    assert.equal((await store.locateDocument("box", "box")).treeOnly, true);
+    assert.equal(store.selection.id, "a");
+    store.setLocateMode("card");
+    assert.equal((await store.locateDocument("box", "box")).treeOnly, false);
+    assert.equal(store.selection.path, "/");
     store.dispose();
 });
 

@@ -292,6 +292,38 @@ test("documents below the card entry depth open their body while documents at th
     assert.deepEqual(opened, [[parent.id, false], [shallowLeaf.id, false]]);
 });
 
+test("Ctrl-clicking a document name opens its body without changing tree navigation", async t => {
+    const parent = doc("parent", "/parent.sy", "Parent", 1);
+    const child = doc("child", "/parent/child.sy", "Child");
+    const opened = [];
+    const {store, root} = mount(t, {"/": [parent], [parent.path]: [child]}, "dock", {minCardEntryDepth: 1}, {
+        open: (...args) => opened.push(args),
+    });
+    await store.start();
+    const row = root.querySelector('[data-tree-key="box:/parent.sy"]');
+    const text = row.querySelector(".ct-tree-text");
+    assert.match(text.title, /Ctrl/);
+    text.dispatchEvent(new window.MouseEvent("click", {bubbles: true, ctrlKey: true}));
+    assert.deepEqual(opened, [[parent.id, true]]);
+    assert.equal(store.selection.path, "/");
+
+    row.querySelector(".ct-tree-arrow").dispatchEvent(new window.MouseEvent("click", {bubbles: true, ctrlKey: true}));
+    await new Promise(setImmediate);
+    assert.equal(row.getAttribute("aria-expanded"), "true");
+    assert.deepEqual(opened, [[parent.id, true]]);
+});
+
+test("Command-click uses the same direct-open behavior on macOS", async t => {
+    const target = doc("target", "/target.sy", "Target");
+    const opened = [];
+    const {store, root} = mount(t, {"/": [target]}, "tab", {}, {open: (...args) => opened.push(args)});
+    await store.start();
+    root.querySelector('[data-tree-key="box:/target.sy"] .ct-tree-text')
+        .dispatchEvent(new window.MouseEvent("click", {bubbles: true, metaKey: true}));
+    assert.deepEqual(opened, [[target.id, false]]);
+    assert.equal(store.selection.path, "/");
+});
+
 for (const host of ["tab", "dock", "mobile"]) {
     test(`${host} tree enforces the third-level threshold for parents, leaves and keyboard activation`, async t => {
         const parent = doc("parent", "/parent.sy", "Parent", 2);

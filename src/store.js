@@ -11,6 +11,7 @@ export const MIN_TREE_ROW_SPACING = -8;
 export const MAX_TREE_ROW_SPACING = 16;
 export const MIN_CARD_ENTRY_DEPTH = 1;
 export const MAX_CARD_ENTRY_DEPTH = 10;
+export const LOCATE_MODE_LABELS = {depth: "按卡片页进入层级定位", tree: "始终定位到文档树", card: "始终定位到卡片"};
 export const CARD_TITLE_LINES = ["auto", "1", "2", "3"];
 export const BOOKMARK_COLORS = {red: "红色", orange: "橙色", green: "绿色", blue: "蓝色", purple: "紫色"};
 export const RECENT_DOC_LABELS = {viewedAt: "最近浏览", updated: "最近修改"};
@@ -149,6 +150,7 @@ export class CardTreeStore {
         this.followActiveTab = settings.followActiveTab === true;
         this.restoreTreeAfterTabSwitch = settings.restoreTreeAfterTabSwitch !== false;
         this.minCardEntryDepth = normalizeCardEntryDepth(settings.minCardEntryDepth);
+        this.locateMode = Object.hasOwn(LOCATE_MODE_LABELS, settings.locateMode) ? settings.locateMode : "depth";
         this.foldedNotebookIds = Array.isArray(settings.foldedNotebookIds) ? settings.foldedNotebookIds : [];
         this.treeRowSpacing = normalizeTreeRowSpacing(settings.treeRowSpacing);
         this.documentColors = {...settings.documentColors};
@@ -258,6 +260,7 @@ export class CardTreeStore {
             followActiveTab: this.followActiveTab,
             restoreTreeAfterTabSwitch: this.restoreTreeAfterTabSwitch,
             minCardEntryDepth: this.minCardEntryDepth,
+            locateMode: this.locateMode,
             foldedNotebookIds: this.foldedNotebookIds,
             treeRowSpacing: this.treeRowSpacing,
             documentColors: this.documentColors,
@@ -1384,6 +1387,17 @@ export class CardTreeStore {
         this.save();
     }
 
+    isBelowCardEntryDepth(path) {
+        const depth = path ? path.split("/").filter(Boolean).length : 1;
+        return depth < this.minCardEntryDepth;
+    }
+
+    setLocateMode(mode) {
+        if (!Object.hasOwn(LOCATE_MODE_LABELS, mode) || mode === this.locateMode) return;
+        this.locateMode = mode;
+        this.save();
+    }
+
     setHoverPreviewEnabled(enabled) {
         this.hoverPreviewEnabled = Boolean(enabled);
         this.save();
@@ -1402,46 +1416,15 @@ export class CardTreeStore {
         const info = await this.api.blockInfo(id, signal);
         if (signal.aborted || !isCurrent()) return null;
         const targetNotebookId = info?.box || notebookId;
-        const path = info?.path;
         const notebook = this.notebooks.find(item => item.id === targetNotebookId);
         if (signal.aborted || !notebook) return null;
 
-        // When "notebook as document" is enabled, the notebook ID is also the
-        // document ID. It has no .sy path and is represented by the notebook
-        // root row in this tree.
-        if (id === targetNotebookId) {
-            const rootPath = "/";
-            const rootKey = documentKey(targetNotebookId, rootPath);
-            await this.loadBranch(targetNotebookId, rootPath, "reload");
-            if (signal.aborted || !isCurrent()) return null;
-            const target = {
-                id: targetNotebookId,
-                notebookId: targetNotebookId,
-                path: rootPath,
-                title: notebook.name,
-                icon: notebook.icon,
-                subFileCount: this.branches.get(rootKey)?.length || 0,
-            };
-            const restore = followTab && this.restoreTreeAfterTabSwitch;
-            if (restore) {
-                for (const key of this.followTabExpanded) this.expanded.delete(key);
-                this.followTabExpanded.clear();
-                if (!this.expanded.has(rootKey)) this.followTabExpanded.add(rootKey);
-            } else this.preserveTreePath(targetNotebookId, rootPath);
-            this.expanded.add(rootKey);
-            if (treeOnly) {
-                this.treeSections.notebooks = true;
-                this.save();
-                this.emit({tree: true, treeSections: true});
-                return target;
-            }
-            await this.select(this.notebookSelection(notebook));
-            return target;
-        }
-
-        if (typeof path !== "string" || !path.endsWith(".sy")) return null;
-
-        const ancestors = ancestorPaths(path);
+        // A notebook document has no .sy path. Its root row sits above the first document level.
+        const isNotebook = id === targetNotebookId;
+        const path = isNotebook ? "/" : info?.path;
+        if (!isNotebook && (typeof path !== "string" || !path.endsWith(".sy"))) return null;
+        treeOnly ||= this.locateMode === "tree" || (this.locateMode === "depth" && this.isBelowCardEntryDepth(path));
+        const ancestors = isNotebook ? ["/"] : ancestorPaths(path);
         let siblings;
         for (const branch of ancestors) {
             if (!isCurrent()) return null;
@@ -1449,9 +1432,15 @@ export class CardTreeStore {
             siblings = await this.loadBranch(targetNotebookId, branch, "reload");
             if (signal.aborted || !isCurrent()) return null;
         }
-        const target = siblings.find(doc => doc.id === id);
-        if (!target) return null;
-        if (!isCurrent()) return null;
+        const target = isNotebook ? {
+            id, notebookId: targetNotebookId, path, title: notebook.name, icon: notebook.icon, subFileCount: siblings.length,
+        } : siblings.find(doc => doc.id === id);
+        if (!target || !isCurrent()) return null;
+        // Restore the pre-focus branches before expanding the new path, and only for a successful manual locate.
+        if (treeOnly && !followTab && this.treeFocusRoot && (this.treeFocusRoot.notebookId !== targetNotebookId ||
+            !this.isPathWithin(path, this.treeFocusRoot.path))) {
+            this.resetTreeFocus(false, false);
+        }
         const restore = followTab && this.restoreTreeAfterTabSwitch;
         if (restore) {
             // Restore only after the next target is ready, so stale or failed requests keep the current tree.
@@ -1467,11 +1456,11 @@ export class CardTreeStore {
             this.treeSections.notebooks = true;
             this.save();
             this.emit({tree: true, treeSections: true});
-            return target;
+        } else {
+            const parent = !isNotebook && this.documents.get(documentKey(targetNotebookId, parentPath(path)));
+            await this.select(parent ? this.documentSelection(parent) : this.notebookSelection(notebook));
         }
-        const parent = this.documents.get(documentKey(targetNotebookId, parentPath(path)));
-        await this.select(parent ? this.documentSelection(parent) : this.notebookSelection(notebook));
-        return target;
+        return {...target, treeOnly};
     }
 
     async renameDocument(doc, title) {

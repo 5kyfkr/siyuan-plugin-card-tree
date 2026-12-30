@@ -1,7 +1,7 @@
 import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getActiveTab, getAllEditor, getAllTabs, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
 import {DiaryService} from "./diary-service.js";
-import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
+import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, LOCATE_MODE_LABELS, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {PLUGIN_ICON, PLUGIN_ICON_SYMBOL} from "./plugin-icon.js";
 import {nativeTreeMenuDocument, nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
@@ -34,7 +34,6 @@ export default class CardTreePlugin extends Plugin {
     async onload() {
         this.views = new Map();
         this.disposed = false;
-        this.pendingLocate = null;
         this.followTabGeneration = 0;
         this.followTabTimer = null;
         this.storeStartPromise = null;
@@ -156,6 +155,24 @@ export default class CardTreePlugin extends Plugin {
                 }
                 select.value = String(this.store.minCardEntryDepth);
                 select.addEventListener("change", () => this.store.setMinCardEntryDepth(select.value));
+                return select;
+            },
+        });
+        this.setting.addItem({
+            title: "当前文档定位方式",
+            description: "侧栏和工作台的「定位当前文档」按钮、菜单及快捷键共用此设置。默认按「卡片页进入层级」定位，低于该层级时在文档树中高亮，达到或超过该层级时定位到卡片。",
+            createActionElement: () => {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.setAttribute("aria-label", "当前文档定位方式");
+                for (const [value, label] of Object.entries(LOCATE_MODE_LABELS)) {
+                    const option = document.createElement("option");
+                    option.value = value;
+                    option.textContent = label;
+                    select.append(option);
+                }
+                select.value = this.store.locateMode;
+                select.addEventListener("change", () => this.store.setLocateMode(select.value));
                 return select;
             },
         });
@@ -671,11 +688,6 @@ export default class CardTreePlugin extends Plugin {
             view.restoreBookmarkGroup();
             view.refreshCalendar?.({force: true});
         });
-        if (this.pendingLocate) {
-            const pending = this.pendingLocate;
-            this.pendingLocate = null;
-            Promise.resolve(this.storeStartPromise).then(() => this.revealDocument(pending, view));
-        }
     }
 
     openTreeSortMenu(view, trigger) {
@@ -787,13 +799,17 @@ export default class CardTreePlugin extends Plugin {
         }
     }
 
-    async focusCurrentDocument(context) {
-        if (this.disposed || (context?.source === "shortcut" && this.shortcutRepeating)) return;
-        const views = [...this.views.values()].filter(({root}) => root.isConnected &&
+    visibleViews() {
+        return [...this.views.values()].filter(({root}) => root.isConnected &&
             !root.closest("[hidden], .fn__none, [inert]") &&
             // SiYuan sets the target opacity before the floating panel finishes sliding off screen.
             root.closest(".layout--float")?.style.opacity !== "0" &&
             root.checkVisibility?.({checkOpacity: true, checkVisibilityCSS: true}) !== false);
+    }
+
+    async focusCurrentDocument(context) {
+        if (this.disposed || (context?.source === "shortcut" && this.shortcutRepeating)) return;
+        const views = this.visibleViews();
         const target = this.treeFocusTarget(views, context);
         if (target?.exit) {
             this.cancelActiveTabFollow();
@@ -824,32 +840,41 @@ export default class CardTreePlugin extends Plugin {
 
     async locateCurrentDocument(view) {
         const protyle = getActiveEditor(false)?.protyle;
-        const treeOnly = view?.narrowView && view.treeVisible;
-        const target = {id: protyle?.block?.rootID, notebookId: protyle?.notebookId, treeOnly};
-        if (treeOnly && !target.id) target.id = this.currentBookmarkDocumentId();
+        const target = {id: protyle?.block?.rootID, notebookId: protyle?.notebookId};
+        if (view && !target.id) target.id = this.currentBookmarkDocumentId();
         if (!target.id) {
             showMessage("当前没有打开的文档", 2500, "info");
             return;
         }
-        view ||= this.views.values().next().value;
         if (!view) {
-            this.pendingLocate = target;
-            this.openWorkspace();
+            const views = this.visibleViews();
+            view = views.find(item => item.root.contains(document.activeElement)) || views.find(item => item.dock) || views[0];
+        }
+        if (!view) {
+            this.openWorkspace(opened => {
+                if (opened) void this.revealDocument(target, opened);
+            });
             return;
         }
         await this.revealDocument(target, view);
     }
 
     async revealDocument(target, view) {
+        this.cancelActiveTabFollow();
         try {
             await (this.storeStartPromise || this.store.start());
-            const doc = await this.store.locateDocument(target.id, target.notebookId, {treeOnly: target.treeOnly});
+            if (this.disposed || view.destroyed) return;
+            const doc = await this.store.locateDocument(target.id, target.notebookId);
+            if (this.disposed || view.destroyed) return;
             if (!doc) {
                 showMessage("当前文档不在已打开或已解锁的笔记本中", 3500, "info");
                 return;
             }
-            if (target.treeOnly) view.focusTreeDocument(doc);
-            else view?.focusCard(doc);
+            if (doc.treeOnly) view.focusTreeDocument(doc);
+            else {
+                if (view.narrowView && view.treeVisible) view.setTreeVisible(false);
+                view.focusCard(doc);
+            }
         } catch (error) {
             showMessage("定位当前文档失败：" + error.message, 5000, "error");
         }
