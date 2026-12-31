@@ -1,4 +1,5 @@
 import "../src/index.css";
+import {childDocumentPath} from "../src/content.js";
 import {CardTreeStore} from "../src/store.js";
 import {CardTreeView} from "../src/view.js";
 import {PLUGIN_ICON_SYMBOL} from "../src/plugin-icon.js";
@@ -25,9 +26,17 @@ const branches = {
         {id: "reading-2", title: "感想", path: "/p-2/reading-2.sy", notebookId: "b1", mtime: 1713000000, subFileCount: 0},
     ],
 };
+let nextDocumentId = 1;
 const api = {
     async notebooks() { return [{id: "b1", name: "个人知识库", subFileCount: entries.length}]; },
     async children(notebook, path) { return branches[path] || []; },
+    async createDoc(notebook, parentPath, title) {
+        const id = `mock-${nextDocumentId++}`;
+        const path = childDocumentPath(parentPath, id);
+        const item = {id, title: title || "未命名文档", path, notebookId: notebook, subFileCount: 0, mtime: Date.now() / 1000};
+        (branches[parentPath] ||= []).push(item);
+        return id;
+    },
     async blockInfo(id) {
         const doc = entries.find(entry => entry.id === id) || (id === "paragraph-1" && entries[0]);
         return doc ? {box: doc.notebookId, path: doc.path, rootID: doc.id, rootTitle: doc.title} : null;

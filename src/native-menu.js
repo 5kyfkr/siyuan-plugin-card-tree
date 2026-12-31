@@ -8,7 +8,7 @@ function menuPosition(event, trigger) {
     return {x: event.clientX, y: event.clientY};
 }
 
-function populate(menu, list, items, view, doc, trigger, position, close) {
+function populate(menu, list, items, view, doc, position, close) {
     const top = [];
     const native = id => list.querySelector(`:scope > [data-id="${id}"]`);
     const command = run => () => {
@@ -25,7 +25,7 @@ function populate(menu, list, items, view, doc, trigger, position, close) {
                 const swatch = event.target.closest("[data-color]");
                 if (!swatch) return;
                 event.stopPropagation();
-                if (close()) view.executeMenuAction(action, doc, trigger, position, swatch.dataset.color);
+                if (close()) view.executeMenuAction(action, doc, position, swatch.dataset.color);
             });
             top.push(palette);
             continue;
@@ -37,7 +37,7 @@ function populate(menu, list, items, view, doc, trigger, position, close) {
             if (action === "open-folder-doc") native("openDocument")?.remove();
             node = menu.addItem({
                 id: "card-tree-" + action, label, iconHTML: menuIcon(icon, "b3-menu__icon"), warning: danger, disabled,
-                click: submenu || disabled ? undefined : command(() => view.executeMenuAction(action, doc, trigger, position)),
+                click: submenu || disabled ? undefined : command(() => view.executeMenuAction(action, doc, position)),
                 submenu: submenu ? view.bookmarkMenuTargets(doc).map(group => ({
                     icon: "iconFolder", disabled: group.added && !doc.bookmarkReference,
                     bind(item) {
@@ -110,7 +110,7 @@ export function showCombinedMenu(view, doc, items, event, trigger) {
             if (view.closeNativeMenu !== close) return;
             if (opened && current() && list.parentElement === menu.element &&
                 menu.element.dataset.from === (doc.id ? "tree-doc" : "tree-notebook")) {
-                populate(menu, list, items, view, doc, trigger, position, close);
+                populate(menu, list, items, view, doc, position, close);
                 if (items.some(item => item.action === "focus-tree")) view.treeMenuDoc = doc;
                 return;
             }

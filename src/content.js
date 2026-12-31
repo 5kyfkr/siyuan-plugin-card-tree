@@ -38,6 +38,10 @@ export function documentKey(notebookId, path) {
     return `${notebookId}:${path}`;
 }
 
+export function childDocumentPath(parent, id) {
+    return `${parent === "/" ? "" : parent.replace(/\.sy$/, "")}/${id}.sy`;
+}
+
 export function parentPath(path) {
     const parts = path.split("/").filter(Boolean);
     parts.pop();

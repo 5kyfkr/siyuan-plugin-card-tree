@@ -101,6 +101,7 @@ test("locking the selected notebook keeps the mobile tree open and hides previou
     assert.equal(store.selection.notebookId, "next");
     assert.equal(view.treeVisible, true);
     assert.ok(root.querySelector('[data-tree-key="box:/"] use[href="#iconLock"]'));
+    assert.equal(root.querySelector('[data-tree-key="box:/"] .ct-tree-create-child'), null);
     assert.doesNotMatch(root.textContent, /机密文档/);
 });
 
@@ -232,6 +233,7 @@ test("the pinned layout switches between flat tiles and a persistent multi-level
     const notebookRow = root.querySelector('[data-tree-key="box:/a.sy"]');
     const titles = () => [...list.querySelectorAll(".ct-tree-text")].map(node => node.textContent);
     assert.ok(list.classList.contains("ct-pinned-tiles"));
+    assert.equal(list.querySelector(".ct-tree-create-child"), null);
     assert.equal(toggle.textContent, "");
     toggle.click();
     assert.equal(list.classList.contains("ct-pinned-tiles"), false);
@@ -243,6 +245,7 @@ test("the pinned layout switches between flat tiles and a persistent multi-level
     list.querySelector('[aria-level="2"]').dispatchEvent(new window.KeyboardEvent("keydown", {key: "ArrowRight"}));
     await new Promise(setImmediate);
     assert.deepEqual(titles(), ["Parent", "Child", "Leaf"]);
+    assert.equal(list.querySelector(".ct-tree-create-child"), null);
     list.querySelector('[aria-level="3"] .ct-tree-text').click();
     assert.deepEqual(opened, ["c"]);
     assert.equal(store.selection.path, "/");
@@ -953,9 +956,9 @@ test("card menus open by button and desktop right-click and create under the sel
     const opened = [];
     const {store, root} = mount(t, branches, "tab", {}, {open: id => opened.push(id)});
     const requests = [];
-    store.api.createDoc = async (notebook, path, markdown, parentID) => {
-        requests.push({notebook, path, parentID});
-        branches[leaf.path] = [doc("new-child", "/leaf/new-child.sy", "???")];
+    store.api.createDoc = async (notebook, parentPath, title) => {
+        requests.push({notebook, parentPath, title});
+        branches[parentPath] = [doc("new-child", `${parentPath.replace(/\.sy$/, "")}/new-child.sy`, "未命名文档")];
         return "new-child";
     };
     await store.start();
@@ -970,29 +973,24 @@ test("card menus open by button and desktop right-click and create under the sel
     assert.equal(document.activeElement, first);
 
     first.click();
-    menu.querySelector('[role="menuitem"]').click();
-    const dialog = root.querySelector(".ct-create-dialog");
-    assert.equal(dialog.hidden, false);
-    root.querySelector(".ct-create-cancel").click();
+    menu.querySelector('[data-menu-action="create-child"]').click();
     await new Promise(setImmediate);
-    assert.equal(document.activeElement, first);
-    assert.deepEqual(requests, []);
+    assert.deepEqual(requests, [{notebook: "box", parentPath: "/parent.sy", title: ""}]);
 
     const event = new window.MouseEvent("contextmenu", {button: 2, bubbles: true, cancelable: true, clientX: 200, clientY: 100});
     second.closest(".ct-card").querySelector(".ct-card-main").dispatchEvent(event);
     assert.equal(event.defaultPrevented, true);
     assert.equal(menu.hidden, false);
     assert.equal(second.getAttribute("aria-expanded"), "true");
-    assert.deepEqual(opened, []);
-    menu.querySelector('[role="menuitem"]').click();
-    const title = root.querySelector(".ct-create-dialog-input");
-    assert.equal(document.activeElement, title);
-    title.value = "???";
-    root.querySelector(".ct-create-confirm").click();
-    await new Promise(setImmediate);
-    assert.deepEqual(requests, [{notebook: "box", path: "/????/???", parentID: "leaf"}]);
-    assert.equal(store.selection.id, "leaf");
     assert.deepEqual(opened, ["new-child"]);
+    menu.querySelector('[data-menu-action="create-child"]').click();
+    await new Promise(setImmediate);
+    assert.deepEqual(requests, [
+        {notebook: "box", parentPath: "/parent.sy", title: ""},
+        {notebook: "box", parentPath: "/leaf.sy", title: ""},
+    ]);
+    assert.equal(store.selection.path, "/");
+    assert.deepEqual(opened, ["new-child", "new-child"]);
 });
 
 test("the document tree and ordinary card share their saved card color", async t => {
@@ -1961,24 +1959,14 @@ test("notebook roots and ordinary documents support creating documents", async t
     const opened = [];
     const created = [];
     const {store, root} = mount(t, branches, "dock", {}, {open: (...args) => opened.push(args)});
-    store.api.hPath = async id => {
-        assert.equal(id, parent.id);
-        return "/父文档";
-    };
-    store.api.createDoc = async (box, path, markdown, parentId) => {
+    store.api.createDoc = async (box, parentPath, title) => {
         const id = `created-${created.length}`;
-        created.push({box, path, markdown, parentId});
-        const destination = parentId ? parent.path : "/";
-        branches[destination].push(doc(id, `${parentId ? "/p" : ""}/${id}.sy`, path.split("/").at(-1)));
+        created.push({box, parentPath, title});
+        branches[parentPath].push(doc(id, `${parentPath === "/" ? "" : "/p"}/${id}.sy`, "未命名文档"));
         return id;
     };
     await store.start();
 
-    const confirmTitle = async title => {
-        root.querySelector(".ct-create-dialog-input").value = title;
-        root.querySelector(".ct-create-confirm").click();
-        await new Promise(setImmediate);
-    };
     const more = root.querySelector(".ct-more-toggle");
     more.click();
     assert.equal(root.querySelector(".ct-create-folder"), null);
@@ -1986,12 +1974,19 @@ test("notebook roots and ordinary documents support creating documents", async t
     assert.equal(root.querySelector('[data-menu-action="create-child"]').textContent, "新建子文档");
     assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
     root.querySelector(".ct-tree-toggle").click();
+    const notebookCreate = root.querySelector('[data-tree-key="box:/"] .ct-tree-create-child');
+    assert.ok(notebookCreate);
+    assert.equal(notebookCreate.getAttribute("aria-label"), "新建文档");
+    notebookCreate.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(created, [{box: "box", parentPath: "/", title: ""}]);
+    assert.deepEqual(opened, [["created-0", true]]);
     root.querySelector('[data-tree-key="box:/"] .ct-tree-menu').click();
     assert.equal(root.querySelector('[data-menu-action="create-folder"]'), null);
     assert.equal(root.querySelector('[data-menu-action="create-child"]').textContent, "新建文档");
     root.querySelector('[data-menu-action="create-child"]').click();
-    await confirmTitle("新文档");
-    assert.deepEqual(opened, [["created-0", true]]);
+    await new Promise(setImmediate);
+    assert.deepEqual(opened, [["created-0", true], ["created-1", true]]);
 
     await store.select(store.documentSelection(parent));
     more.click();
@@ -2001,12 +1996,63 @@ test("notebook roots and ordinary documents support creating documents", async t
     assert.equal(create.querySelector("span").textContent, "新建子文档");
     assert.equal(create.querySelector("small").textContent, "父文档");
     create.click();
-    await confirmTitle("新/文档");
+    await new Promise(setImmediate);
     assert.deepEqual(created, [
-        {box: "box", path: "/新文档", markdown: "", parentId: ""},
-        {box: "box", path: "/父文档/新／文档", markdown: "", parentId: "p"},
+        {box: "box", parentPath: "/", title: ""},
+        {box: "box", parentPath: "/", title: ""},
+        {box: "box", parentPath: "/p.sy", title: ""},
     ]);
-    assert.equal(root.querySelector('[data-doc-id="created-1"] .ct-card-title').textContent, "新／文档");
+    assert.equal(root.querySelector('[data-doc-id="created-2"] .ct-card-title').textContent, "未命名文档");
+});
+
+test("new child buttons are scoped to notebook document rows and sit before the child count", async t => {
+    const parent = doc("parent", "/parent.sy", "父文档", 2);
+    const leaf = doc("leaf", "/leaf.sy", "叶文档");
+    const branches = {"/": [parent, leaf], [parent.path]: []};
+    const opened = [];
+    const requests = [];
+    const {store, root} = mount(t, branches, "tab", {}, {open: id => opened.push(id)});
+    store.api.createDoc = async (notebook, parentPath, title) => {
+        requests.push({notebook, parentPath, title});
+        branches[parentPath].push(doc("created", "/parent/created.sy", "未命名文档"));
+        return "created";
+    };
+    await store.start();
+    const parentRow = root.querySelector('[data-tree-key="box:/parent.sy"]');
+    const create = parentRow.querySelector(".ct-tree-create-child");
+    assert.ok(create);
+    assert.equal(store.expanded.has("box:/parent.sy"), false);
+    assert.equal(create.nextElementSibling.className, "ct-tree-count");
+    assert.ok(create.nextElementSibling.nextElementSibling.matches(".ct-tree-menu"));
+    const notebookCreate = root.querySelector('[data-tree-key="box:/"] .ct-tree-create-child');
+    assert.ok(notebookCreate);
+    assert.equal(notebookCreate.getAttribute("aria-label"), "新建文档");
+    assert.ok(notebookCreate.nextElementSibling.matches(".ct-tree-count"));
+    assert.ok(root.querySelector('[data-tree-key="box:/leaf.sy"] .ct-tree-create-child + .ct-tree-menu'));
+    create.click();
+    await new Promise(setImmediate);
+    assert.deepEqual(requests, [{notebook: "box", parentPath: "/parent.sy", title: ""}]);
+    assert.deepEqual(opened, ["created"]);
+    assert.equal(store.selection.path, "/");
+    assert.equal(store.expanded.has("box:/parent.sy"), false);
+
+    store.setShowCreateChildButton(false);
+    assert.equal(root.querySelector(".ct-tree-create-child"), null);
+    assert.ok(root.querySelector('[data-tree-key="box:/"] .ct-tree-menu'));
+    store.setShowCreateChildButton(true);
+    assert.equal(root.querySelectorAll(".ct-tree-create-child").length, 3);
+    window.siyuan = {config: {readonly: true}};
+    await store.refresh();
+    assert.equal(root.querySelector(".ct-tree-create-child"), null);
+});
+
+test("mobile notebook document rows keep the new child button visible", async t => {
+    const parent = doc("parent", "/parent.sy", "父文档", 0);
+    const {store, root} = mount(t, {"/": [parent]}, "mobile");
+    await store.start();
+    assert.equal(root.dataset.mobile, "true");
+    assert.ok(root.querySelector('[data-tree-key="box:/"] .ct-tree-create-child'));
+    assert.ok(root.querySelector('[data-tree-key="box:/parent.sy"] .ct-tree-create-child'));
 });
 
 test("card menus add directly to existing bookmark groups or create the first group", async t => {

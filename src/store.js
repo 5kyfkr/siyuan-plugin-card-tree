@@ -1,5 +1,5 @@
 import {CARD_GROUP_LABELS} from "./card-grouping.js";
-import {documentKey, documentUpdateTime, extractPreview, parentPath} from "./content.js";
+import {childDocumentPath, documentKey, documentUpdateTime, extractPreview, parentPath} from "./content.js";
 
 export const DEFAULT_CARD_HEIGHT = 300;
 const DEFAULT_COMPACT_CARD_HEIGHT = 180;
@@ -219,6 +219,7 @@ export class CardTreeStore {
         this.collapsedCardGroups = new Set(Array.isArray(settings.collapsedCardGroups)
             ? settings.collapsedCardGroups.filter(key => typeof key === "string").slice(-MAX_COLLAPSED_CARD_GROUPS) : []);
         this.hoverPreviewEnabled = settings.hoverPreviewEnabled !== false;
+        this.showCreateChildButton = settings.showCreateChildButton !== false;
         this.loading = false;
         this.error = "";
         this.listeners = new Set();
@@ -283,6 +284,7 @@ export class CardTreeStore {
             bookmarkCardPreferences: {...this.bookmarkCardPreferences},
             collapsedCardGroups: [...this.collapsedCardGroups],
             hoverPreviewEnabled: this.hoverPreviewEnabled,
+            showCreateChildButton: this.showCreateChildButton,
             calendar: {...this.calendar},
             diary: {...this.diary},
         };
@@ -1227,16 +1229,10 @@ export class CardTreeStore {
         this.hydrate(doc);
     }
 
-    async createChild(doc, title, folder = false) {
-        const name = String(title || "").trim();
-        if (!doc?.notebookId || !name) throw new Error("请输入文档名称");
-        const safeName = name.replaceAll("/", "／");
-        const parentHPath = doc.id && typeof this.api.hPath === "function"
-            ? await this.api.hPath(doc.id, this.controller.signal)
-            : this.hPathFromDocuments(doc);
-        const basePath = String(parentHPath || this.hPathFromDocuments(doc) || "/").replace(/\/+$/, "") || "/";
-        const createPath = basePath === "/" ? `/${safeName}` : `${basePath}/${safeName}`;
-        const id = await this.api.createDoc(doc.notebookId, createPath, "", doc.id, this.controller.signal);
+    async createChild(doc, title = "", folder = false) {
+        if (!doc?.notebookId || !doc.path) throw new Error("无法确定新建文档的位置");
+        const name = String(title || "").trim().replaceAll("/", "／");
+        const id = await this.api.createDoc(doc.notebookId, doc.path, name, this.controller.signal);
         let folderError;
         if (folder) {
             try { await this.api.markFolder(id, this.controller.signal); }
@@ -1256,7 +1252,8 @@ export class CardTreeStore {
             this.emit({cards: true});
         }
         if (folderError) throw new Error("文档已创建，目录标记保存失败：" + folderError.message);
-        return created || {id, folder, notebookId: doc.notebookId, title: safeName, path: `${doc.path === "/" ? "" : doc.path.replace(/\.sy$/, "")}/${id}.sy`, subFileCount: 0};
+        return created || {id, folder, notebookId: doc.notebookId, title: name || "未命名文档",
+            path: childDocumentPath(doc.path, id), subFileCount: 0};
     }
 
     hPathFromDocuments(doc) {
@@ -1401,6 +1398,12 @@ export class CardTreeStore {
     setHoverPreviewEnabled(enabled) {
         this.hoverPreviewEnabled = Boolean(enabled);
         this.save();
+    }
+
+    setShowCreateChildButton(enabled) {
+        this.showCreateChildButton = Boolean(enabled);
+        this.save();
+        this.emit({tree: true});
     }
 
     preserveTreePath(notebookId, path) {

@@ -856,7 +856,7 @@
     line-height: 1;
 }
 .ct-workspace.ct-arke .ct-tree-row > .ct-tree-text { min-width: 0; }
-.ct-workspace.ct-arke .ct-tree-row > .ct-tree-menu {
+.ct-workspace.ct-arke .ct-tree-row > :is(.ct-tree-menu, .ct-tree-create-child) {
     display: inline-flex;
     width: 24px;
     min-width: 24px;
@@ -876,7 +876,12 @@
     font-size: var(--ct-font-small);
 }
 .ct-workspace.ct-arke .ct-closed-notebook-open:hover { color: var(--ct-accent); background: var(--ct-selected); }
-.ct-workspace.ct-arke .ct-tree-row > .ct-tree-menu:hover { color: var(--ct-accent); }
+.ct-workspace.ct-arke .ct-tree-row > :is(.ct-tree-menu, .ct-tree-create-child):hover { color: var(--ct-accent); }
+@media (hover: hover) and (pointer: fine) {
+    .ct-workspace.ct-arke[data-mobile="false"] .ct-tree-row:not(:hover, :focus-visible, :has(> :focus-visible)) > .ct-tree-create-child {
+        display: none;
+    }
+}
 .ct-workspace.ct-arke :is(.ct-tree-row[aria-selected="true"], .ct-tree-row:has([aria-current="page"])) {
     color: var(--ct-accent);
     background: var(--ct-selected);
@@ -919,20 +924,6 @@
     inset-inline-end: 3px;
     top: 50%;
     transform: translateY(-50%);
-}
-@media (hover: hover) and (pointer: fine) {
-    .ct-workspace.ct-arke:not([data-narrow-view]) .ct-tree-row > .ct-tree-menu {
-        position: absolute;
-        inset-inline-end: 3px;
-    }
-    .ct-workspace.ct-arke:not([data-narrow-view]) .ct-tree-row:not(:hover, :focus-within, :has([aria-haspopup="menu"][aria-expanded="true"])) > .ct-tree-menu {
-        opacity: 0;
-        pointer-events: none;
-    }
-    .ct-workspace.ct-arke:not([data-narrow-view]) .ct-pinned-tiles .ct-tree-row:not(:hover, :focus-within, :has([aria-haspopup="menu"][aria-expanded="true"])) {
-        padding-inline-end: 6px;
-    }
-    .ct-workspace.ct-arke:not([data-narrow-view]) .ct-tree-row:has(> .ct-tree-menu):is(:hover, :focus-within, :has([aria-haspopup="menu"][aria-expanded="true"])) :is(.ct-tree-count, .ct-tree-open-indicator) { visibility: hidden; }
 }
 @container (max-width: 219px) {
     .ct-workspace.ct-arke .ct-arke-mast { padding-inline: 10px 5px; gap: 6px; font-size: 14px; }

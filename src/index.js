@@ -129,6 +129,8 @@ export default class CardTreePlugin extends Plugin {
                 this.store.setHoverPreviewEnabled(enabled);
                 this.hoverPreview.setEnabled(!this.mobile && enabled);
             }, this.mobile);
+        addSwitch("显示新建子文档按钮", "在「笔记本」分组的笔记本行和文档行显示加号，点击直接创建并打开空标题文档。桌面端悬停时显示，移动端常显。默认开启。",
+            () => this.store.showCreateChildButton, enabled => this.store.setShowCreateChildButton(enabled));
         addSwitch("文档树自动跟随展开", "浏览卡片时，自动展开文档树中的上级路径并滚动到当前层级。默认关闭，仍可手动定位。",
             () => this.store.autoExpandTree, enabled => this.store.setAutoExpandTree(enabled));
         addSwitch("跟随当前页签展开文档树", "切换思源文档页签时，自动展开并定位对应的文档树路径，不切换卡片页或编辑器焦点。默认关闭。",

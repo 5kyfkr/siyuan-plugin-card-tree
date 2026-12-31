@@ -1,4 +1,5 @@
 import {documentIdFromPath} from "./bookmark-input.js";
+import {childDocumentPath} from "./content.js";
 
 const FOLDER_ATTRIBUTE = "custom-nn-folder";
 
@@ -179,10 +180,6 @@ export class KernelAPI {
         }, signal);
     }
 
-    async hPath(id, signal) {
-        return this.post("/api/filetree/getHPathByID", {id}, signal);
-    }
-
     async blockInfo(id, signal, notebook) {
         return this.post("/api/block/getBlockInfo", notebook ? {id, notebook} : {id}, signal);
     }
@@ -222,10 +219,13 @@ export class KernelAPI {
         return this.post("/api/block/checkBlockFold", {id}, signal);
     }
 
-    async createDoc(notebook, path, markdown = "", parentID = "", signal) {
-        const body = {notebook, path, markdown};
-        if (parentID) body.parentID = parentID;
-        return this.post("/api/filetree/createDocWithMd", body, signal);
+    async createDoc(notebook, parentPath, title = "", signal) {
+        const id = globalThis.Lute?.NewNodeID?.();
+        if (!id) throw new Error("无法生成思源文档 ID");
+        // SiYuan marks an empty title as untitled when creating by storage path.
+        const path = childDocumentPath(parentPath, id);
+        const data = await this.post("/api/filetree/createDoc", {notebook, path, title, md: ""}, signal);
+        return data.id;
     }
 
     async markFolder(id, signal) {

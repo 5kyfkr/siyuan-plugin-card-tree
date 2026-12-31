@@ -416,9 +416,8 @@ test("saved bookmark preferences normalize each invalid field independently", ()
 test("creating a child document refreshes its parent branch", async () => {
     const api = fakeAPI();
     api.created = [];
-    api.hPath = async id => id === "a" ? "/项目" : "/";
-    api.createDoc = async (notebook, path, markdown, parentID) => {
-        api.created.push({notebook, path, markdown, parentID});
+    api.createDoc = async (notebook, parentPath, title) => {
+        api.created.push({notebook, parentPath, title});
         return "new-child";
     };
     const store = new CardTreeStore(api);
@@ -429,9 +428,9 @@ test("creating a child document refreshes its parent branch", async () => {
         if (path === "/a.sy") return [{id: "new-child", notebookId: notebook, path: "/a/new-child.sy", title: "新文档", mtime: 3, subFileCount: 0}];
         return [];
     };
-    const created = await store.createChild(parent, "新文档");
-    assert.equal(api.created[0].path, "/项目/新文档");
-    assert.equal(api.created[0].parentID, "a");
+    const created = await store.createChild(parent);
+    assert.equal(api.created[0].parentPath, "/a.sy");
+    assert.equal(api.created[0].title, "");
     assert.equal(created.id, "new-child");
     assert.equal(store.branches.get("box:/a.sy").length, 1);
 });

@@ -43,6 +43,25 @@ test("document actions and location use the matching kernel endpoints", async ()
     ]);
 });
 
+test("empty child creation uses a generated storage path and blank title", async t => {
+    const previousLute = globalThis.Lute;
+    globalThis.Lute = {NewNodeID: () => "new-document-id"};
+    t.after(() => {
+        if (previousLute === undefined) delete globalThis.Lute;
+        else globalThis.Lute = previousLute;
+    });
+    const requests = [];
+    const api = new KernelAPI(async (endpoint, options) => {
+        requests.push({endpoint, body: JSON.parse(options.body)});
+        return {ok: true, async json() { return {code: 0, data: {id: "new-document-id"}}; }};
+    });
+    assert.equal(await api.createDoc("box", "/parent.sy"), "new-document-id");
+    assert.deepEqual(requests, [{
+        endpoint: "/api/filetree/createDoc",
+        body: {notebook: "box", path: "/parent/new-document-id.sy", title: "", md: ""},
+    }]);
+});
+
 test("deletion can wait for an interactive confirmation, while other requests still time out", async t => {
     t.mock.timers.enable({apis: ["setTimeout"]});
     const api = new KernelAPI(async (endpoint, {signal}) => {

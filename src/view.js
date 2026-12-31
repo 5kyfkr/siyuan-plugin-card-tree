@@ -155,6 +155,7 @@ export class CardTreeView {
         this.root.classList.add("ct-workspace");
         this.root.classList.add("ct-arke");
         this.root.dataset.host = host;
+        this.root.dataset.mobile = String(this.mobile);
         this.applyAppearance();
         this.root.innerHTML = `
             <div class="ct-toolbar">
@@ -266,9 +267,9 @@ export class CardTreeView {
             <div class="ct-context-menu ct-bookmark-submenu" role="menu" popover="manual" hidden></div>
             <div class="ct-create-dialog" role="dialog" aria-modal="true" aria-labelledby="ct-create-dialog-title" hidden>
                 <div class="ct-create-dialog-card">
-                    <h3 id="ct-create-dialog-title">新建子笔记</h3>
+                    <h3 id="ct-create-dialog-title"></h3>
                     <select class="b3-select ct-create-dialog-choice" aria-label="目标书签组" hidden></select>
-                    <input class="ct-create-dialog-input" type="text" maxlength="128" placeholder="输入笔记标题" />
+                    <input class="ct-create-dialog-input" type="text" maxlength="128" />
                     <div class="ct-bookmark-search-results" aria-label="匹配文档" hidden></div>
                     <div class="ct-create-dialog-actions"><button type="button" class="ct-button ct-create-cancel">取消</button><button type="button" class="ct-button ct-create-confirm">创建</button></div>
                 </div>
@@ -409,7 +410,7 @@ export class CardTreeView {
             } else {
                 // The host's outside-click handler would cancel a pending native menu.
                 if (action === "native-menu") event.stopPropagation();
-                this.executeMenuAction(action, doc, trigger, position, item.dataset.color);
+                this.executeMenuAction(action, doc, position, item.dataset.color);
             }
         });
         this.bookmarkSubmenu.addEventListener("click", event => {
@@ -853,7 +854,7 @@ export class CardTreeView {
         this.createDocument = toolbar.querySelector(".ct-create-document");
         this.createDocument.addEventListener("click", () => {
             this.setMoreOpen(false, true);
-            this.run(() => this.createChild(this.store.selection, this.moreToggle));
+            this.run(() => this.createChild(this.store.selection));
         });
         this.groupingSelect = toolbar.querySelector(".ct-grouping-select");
         this.groupingSelect.addEventListener("change", () => this.store.setCardGrouping(this.groupingSelect.value, this.narrowView, Boolean(this.bookmarkGroupId)));
@@ -1125,7 +1126,7 @@ export class CardTreeView {
         else this.up.hidden = true;
     }
 
-    executeMenuAction(action, doc, trigger, position, color) {
+    executeMenuAction(action, doc, position, color) {
         if (this.destroyed) return;
         if (action === "card-color") {
             if (doc.bookmarkReference) this.store.setBookmarkColor(doc.bookmarkReference, doc.id, color);
@@ -1133,7 +1134,7 @@ export class CardTreeView {
         } else if (action === "bookmark-open-all") this.run(() => this.openBookmarkGroupDocuments(doc.id));
         else if (action.startsWith("bookmark-")) this.run(() => this.handleBookmarkAction(action, doc));
         else if (action === "pin" || action === "unpin") this.actions.pin?.(doc, action === "pin");
-        else if (action === "create-child") this.run(() => this.createChild(doc, trigger));
+        else if (action === "create-child") this.run(() => this.createChild(doc));
         else if (action === "focus-tree") this.run(() => this.store.focusDocumentTree(doc, {selectDocument: !this.dock}));
         else if (action === "open-folder-doc") this.actions.open(doc.id, this.dock);
         else if (action === "open-notebook-document") this.actions.open(doc.notebookId, this.dock);
@@ -1394,19 +1395,12 @@ export class CardTreeView {
         if (restoreFocus) trigger?.focus({preventScroll: true});
     }
 
-    async createChild(doc, trigger) {
+    async createChild(doc) {
         if (!doc || this.creatingDocument) return;
-        const title = await this.openCreateDialog(doc.id ? "新建子文档" : "新建文档");
-        if (title === null) {
-            trigger?.focus({preventScroll: true});
-            return;
-        }
         this.creatingDocument = true;
         try {
-            const created = await this.store.createChild(doc, title);
+            const created = await this.store.createChild(doc);
             if (this.destroyed) return;
-            const current = this.store.selection;
-            if (current?.notebookId !== doc.notebookId || current?.path !== doc.path) await this.selectDoc(doc);
             if (created?.id) this.actions.open(created.id, this.dock);
         } finally {
             this.creatingDocument = false;
@@ -2324,7 +2318,7 @@ export class CardTreeView {
         this.arkeAddHere.append(icon("iconAdd"), element("span", "", "新建"));
         this.arkeAddHere.addEventListener("click", () => {
             if (this.bookmarkGroupId) this.run(() => this.searchBookmarkDocument(this.bookmarkGroupId));
-            else this.run(() => this.createChild(this.store.selection, this.arkeAddHere));
+            else this.run(() => this.createChild(this.store.selection));
         });
         this.locateCurrent.before(this.arkeAddHere);
         this.syncArkeTools();
@@ -2748,7 +2742,7 @@ export class CardTreeView {
         row.setAttribute("aria-selected", String(Boolean(selected)));
         row.dataset.branchKey = key;
         row.dataset.treeKey = pinnedRoot ? `pin:${pinnedRoot}:${key}` : key;
-        const canReorderStart = target => !target?.closest?.(".ct-tree-arrow, .ct-tree-menu");
+        const canReorderStart = target => !target?.closest?.(".ct-tree-arrow, .ct-tree-menu, .ct-tree-create-child");
         if (pinnedRoot && depth === 1 && !window.siyuan?.config?.readonly && !doc.unavailable) {
             row.dataset.pinnedRoot = doc.id;
             this.bindReorderSource(row, {
@@ -2803,9 +2797,19 @@ export class CardTreeView {
         }
         const treeIcon = doc.locked ? icon("iconLock") : doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
         const text = element("span", "ct-tree-text", doc.title);
-        const canOpenWithModifier = Boolean(doc.id && !doc.locked && !doc.unavailable && !isNotebookDocument(doc));
-        if (canOpenWithModifier) text.title = "Ctrl + 点击打开正文（macOS：⌘ + 点击）";
+        const ordinaryDocument = doc.id && !isNotebookDocument(doc);
+        if (available && ordinaryDocument) text.title = "Ctrl + 点击打开正文（macOS：⌘ + 点击）";
         row.append(treeIcon, text);
+        const canCreateChild = !pinnedRoot && available && !window.siyuan?.config?.readonly &&
+            this.store.showCreateChildButton && (isNotebookRoot(doc) || ordinaryDocument);
+        if (canCreateChild) {
+            const create = button(path === "/" ? "新建文档" : "新建子文档", "ct-button ct-tree-create-child", "iconAdd");
+            create.addEventListener("click", event => {
+                event.stopPropagation();
+                this.run(() => this.createChild(doc));
+            });
+            row.append(create);
+        }
         if (!tile && doc.subFileCount > 0) row.append(element("span", "ct-tree-count", doc.subFileCount));
         if (!pinnedRoot && this.pinnedDocIds.has(doc.id)) row.append(pinIndicator());
         if (!doc.locked && (doc.id || path === "/")) {
@@ -2823,7 +2827,7 @@ export class CardTreeView {
             else if (pinnedRoot) this.actions.open(doc.id, this.dock);
             else this.run(() => this.selectTreeDoc(doc));
         };
-        if (canOpenWithModifier) {
+        if (available && ordinaryDocument) {
             text.addEventListener("click", event => {
                 if ((!event.ctrlKey && !event.metaKey) || event.altKey || event.shiftKey) return;
                 event.preventDefault();
@@ -3198,7 +3202,7 @@ export class CardTreeView {
                 else this.actions.notice?.("请先打开一篇文档");
             });
         } else if (this.store.selection && !window.siyuan?.config?.readonly) {
-            action("新建文档", "file-plus", () => this.createChild(this.store.selection, this.moreToggle));
+            action("新建文档", "file-plus", () => this.createChild(this.store.selection));
         }
         return node;
     }
@@ -3433,6 +3437,7 @@ export class CardTreeView {
         delete this.root.dataset.cardDensity;
         delete this.root.dataset.host;
         delete this.root.dataset.treeVisible;
+        delete this.root.dataset.mobile;
         delete this.root.dataset.layout;
     }
 }

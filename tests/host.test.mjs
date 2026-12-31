@@ -627,6 +627,44 @@ test("switching SiYuan document tabs follows the tree without changing card sele
     assert.equal(plugin.store.selection, selection);
 });
 
+test("opening a newly created document follows the tree only when tab following is enabled", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {followActiveTab: true});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const root = dom.window.document.createElement("div");
+    plugin.mount(root, "tab");
+    const view = plugin.views.get(root);
+    const opened = [];
+    const located = [];
+    const revealed = [];
+    plugin.store.createChild = async () => ({id: "created"});
+    plugin.store.locateDocument = async (...args) => {
+        located.push(args);
+        return {id: "created", notebookId: "box", path: "/parent/created.sy", title: "未命名文档"};
+    };
+    view.focusTreeDocument = (...args) => revealed.push(args);
+    view.actions.open = id => {
+        opened.push(id);
+        plugin.eventBus.emit("switch-protyle", {protyle: {block: {rootID: id}, notebookId: "box"}});
+    };
+
+    await view.createChild({id: "parent", notebookId: "box", path: "/parent.sy", title: "父文档"});
+    await new Promise(resolve => setTimeout(resolve, 160));
+
+    assert.deepEqual(opened, ["created"]);
+    assert.equal(located.length, 1);
+    assert.deepEqual(located[0].slice(0, 2), ["created", "box"]);
+    assert.equal(located[0][2].followTab, true);
+    assert.equal(revealed.length, 1);
+    assert.equal(revealed[0][0].id, "created");
+    assert.equal(revealed[0][1].focus, false);
+
+    plugin.store.setFollowActiveTab(false);
+    located.length = 0;
+    plugin.eventBus.emit("switch-protyle", {protyle: {block: {rootID: "another"}, notebookId: "box"}});
+    await new Promise(resolve => setTimeout(resolve, 160));
+    assert.equal(located.length, 0);
+});
+
 test("tree mode reveals the editor document in the narrow tree without navigating the cards", async t => {
     const {plugin, calls, dom, setActiveEditor} = await pluginFor("desktop", {locateMode: "tree", treeSections: {notebooks: false}});
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
@@ -1471,6 +1509,18 @@ test("the separate hover switch is on by default, applies immediately and surviv
     assert.equal(plugin.hoverPreview.enabled, false);
     await plugin.flushSettings();
     assert.equal(calls.saved.at(-1).data.hoverPreviewEnabled, false);
+});
+
+test("the new child button switch is enabled by default and persists", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const toggle = plugin.setting.items.find(item => item.title === "显示新建子文档按钮").createActionElement();
+    assert.equal(toggle.checked, true);
+    toggle.checked = false;
+    toggle.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(plugin.store.showCreateChildButton, false);
+    await plugin.flushSettings();
+    assert.equal(calls.saved.at(-1).data.showCreateChildButton, false);
 });
 
 test("an explicitly disabled hover preference is preserved on reload", async t => {
