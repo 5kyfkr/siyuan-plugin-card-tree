@@ -223,7 +223,7 @@ export class ShelfDialog {
         if (items.length && !missing.length) return;
         const status = document.createElement("li");
         status.className = "ct-shelf-empty";
-        status.innerHTML = menuIcon("tray") + "<span>" + (items.length ? "正在读取…" : "拖入卡片、文档页签或块") + "</span>";
+        status.innerHTML = menuIcon("tray") + "<span>" + (items.length ? "正在读取…" : "拖入卡片、文档树节点或正文块") + "</span>";
         this.list.append(status);
         if (!items.length) return;
         try {

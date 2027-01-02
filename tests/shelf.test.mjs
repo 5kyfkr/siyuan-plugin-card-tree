@@ -328,6 +328,18 @@ class TestDialog {
     }
 }
 
+test("empty shelf guidance does not advertise document tabs as draggable", async t => {
+    browser(t);
+    window.siyuan = {dialogs: []};
+    const store = new CardTreeStore({});
+    const shelf = new ShelfDialog(TestDialog, store, {current: () => "", closed() {}});
+    await new Promise(setImmediate);
+    assert.equal(shelf.list.querySelector(".ct-shelf-empty span").textContent, "拖入卡片、文档树节点或正文块");
+    assert.doesNotMatch(shelf.list.textContent, /页签/);
+    shelf.destroy();
+    store.dispose();
+});
+
 test("the minimized shelf receives drops, keeps the panel state and leaves the desktop dock free to hide", async t => {
     browser(t);
     window.siyuan = {dialogs: []};
