@@ -59,6 +59,17 @@ function normalizeDiarySettings(value) {
     };
 }
 
+function normalizeShelfDropOperation(value) {
+    return ["copy", "move", "ref"].includes(value) ? value : "copy";
+}
+
+function normalizeShelfState(value) {
+    if (!value || typeof value !== "object" || typeof value.visible !== "boolean") {
+        return {visible: false, minimized: false};
+    }
+    return {visible: value.visible, minimized: value.minimized === true};
+}
+
 function normalizeTreeSectionOrder(value) {
     const order = [];
     if (Array.isArray(value)) {
@@ -161,6 +172,8 @@ export class CardTreeStore {
             ? settings.bookmarkGroups.filter(validBookmarkGroup)
             : [];
         this.shelfItems = normalizeShelfItems(settings.shelfItems);
+        this.shelfDropOperation = normalizeShelfDropOperation(settings.shelfDropOperation);
+        this.shelfState = normalizeShelfState(settings.shelfState);
         this.expandedBookmarkGroups = new Set(Array.isArray(settings.expandedBookmarkGroups)
             ? settings.expandedBookmarkGroups.filter(id => this.bookmarkGroup(id))
             : []);
@@ -277,6 +290,8 @@ export class CardTreeStore {
             treeSectionVisibility: {...this.treeSectionVisibility},
             bookmarkGroups: this.bookmarkGroups,
             shelfItems: this.shelfItems.map(item => ({...item})),
+            shelfDropOperation: this.shelfDropOperation,
+            shelfState: {...this.shelfState},
             expandedBookmarkGroups: [...this.expandedBookmarkGroups],
             activeBookmarkGroupId: this.activeBookmarkGroupId,
             treeVisibility: {...this.treeVisibility},
@@ -347,6 +362,22 @@ export class CardTreeStore {
         this.shelfItems = next;
         this.emit({shelf: true, shelfSync: true});
         return true;
+    }
+
+    setShelfDropOperation(operation) {
+        const next = normalizeShelfDropOperation(operation);
+        if (next === this.shelfDropOperation) return;
+        this.shelfDropOperation = next;
+        this.save();
+        this.emit({shelfSettings: true});
+    }
+
+    setShelfState(visible, minimized = false) {
+        const next = {visible: Boolean(visible), minimized: Boolean(minimized)};
+        if (next.visible === this.shelfState.visible && next.minimized === this.shelfState.minimized) return;
+        this.shelfState = next;
+        this.save();
+        this.emit({shelfSettings: true});
     }
 
     setNotebooks(items) {

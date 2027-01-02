@@ -19,9 +19,9 @@ const content = `
         </div>
         <div class="ct-shelf-results" hidden></div>
         <div class="ct-shelf-actions">
-            <button type="button" data-operation="copy" title="块追加到文末，可选择是否同时复制子文档">复制</button>
-            <button type="button" data-operation="move" title="块移到文末，文档连同子文档一起移动">移动</button>
-            <button type="button" data-operation="ref" title="在目标文档末尾插入引用">插入块引用</button>
+            <button type="button" data-operation="copy" title="复制块或创建子文档。目标正文有光标时，在光标处插入块或副本引用">复制</button>
+            <button type="button" data-operation="move" title="移动块或文档及其下级文档。目标正文有光标时，在光标处插入块或文档引用">移动</button>
+            <button type="button" data-operation="ref" title="在光标处或目标文末插入原文档或原块的引用">插入块引用</button>
         </div>
     </div>
 </section>`;
@@ -41,7 +41,9 @@ export class ShelfDialog {
             },
         });
         this.floating = createShelfFrame(this.dialog, this.lifecycle.signal, {
-            mobile: actions.mobile, onClose: () => this.destroy(), onVisibilityChange: actions.onVisibilityChange,
+            mobile: actions.mobile, minimized: actions.minimized,
+            onClose: () => this.destroy(), onVisibilityChange: actions.onVisibilityChange,
+            onStateChange: actions.onStateChange,
         });
         const {frame, overlay} = this.floating;
         const root = this.root = frame.querySelector(".ct-shelf");
@@ -59,6 +61,8 @@ export class ShelfDialog {
         this.input.onfocus = () => this.input.select();
         root.querySelector(".ct-shelf-current").onclick = () => this.current();
         for (const button of root.querySelectorAll("[data-operation]")) {
+            // Keep the editor selection available until the click captures its position.
+            button.onmousedown = event => { if (event.button === 0) event.preventDefault(); };
             button.onclick = () => actions.place(this.items(), this.targetId, button.dataset.operation);
         }
         this.dnd = new ShelfDnd(overlay, {
@@ -74,7 +78,7 @@ export class ShelfDialog {
         this.list.addEventListener("pointerdown", event => {
             const row = event.target.closest("[data-shelf-id]");
             if (!row || event.pointerType !== "touch" || event.isPrimary === false ||
-                event.target.closest(".ct-shelf-item-remove") || !row.draggable) return;
+                event.target.closest(".ct-shelf-item-open, .ct-shelf-item-remove") || !row.draggable) return;
             this.touch?.finish(true);
             const move = (x, y) => this.dnd.moveTouch(document.elementFromPoint(x, y), x, y);
             this.touch = longPress(event, row, {
@@ -151,6 +155,7 @@ export class ShelfDialog {
         this.select.disabled = this.clear.disabled = !count || busy;
         for (const row of this.list.querySelectorAll("[data-shelf-id]")) {
             row.querySelector(".ct-shelf-label").setAttribute("aria-pressed", String(this.selected.has(row.dataset.shelfId)));
+            row.querySelector(".ct-shelf-item-open").disabled = busy || !row.draggable;
             row.querySelector(".ct-shelf-item-remove").disabled = busy;
         }
         for (const action of this.root.querySelectorAll("[data-operation]")) {
@@ -244,6 +249,8 @@ export class ShelfDialog {
         row.dataset.shelfKind = item.kind;
         row.draggable = !item.unavailable;
         row.innerHTML = '<button type="button" class="ct-shelf-label"><span class="ct-shelf-kind"></span><span class="ct-shelf-item-label"></span></button>' +
+            '<button type="button" class="ct-button ct-shelf-item-open" title="' + (item.kind === "block" ? "定位块" : "打开笔记") + '" aria-label="' + (item.kind === "block" ? "定位块" : "打开笔记") + '">' +
+            menuIcon("arrow-square-out") + '</button>' +
             '<button type="button" class="ct-button ct-shelf-item-remove" title="移出暂存架" aria-label="移出暂存架">×</button>';
         const label = row.querySelector(".ct-shelf-label");
         const excerpt = markup && extractPreview(markup, window.DOMParser).excerpt;
@@ -251,6 +258,13 @@ export class ShelfDialog {
         label.querySelector(".ct-shelf-kind").textContent = item.kind === "doc" ? "文档" : "块";
         label.querySelector(".ct-shelf-item-label").textContent = item.unavailable ? "内容暂不可用" :
             excerpt || (item.kind === "block" ? item.title + " · " + item.id.slice(-7) : item.title);
+        const open = row.querySelector(".ct-shelf-item-open");
+        open.disabled = Boolean(item.unavailable);
+        open.onclick = () => {
+            if (open.disabled || this.actions.busy?.()) return;
+            if (item.kind === "block") this.actions.openBlock?.(item.id);
+            else if (item.kind === "doc") this.actions.open?.(item.id);
+        };
         label.onclick = event => {
             if (this.ignoreClick > Date.now() || this.actions.busy?.()) return;
             const ids = this.store.shelfItems.map(entry => entry.id);

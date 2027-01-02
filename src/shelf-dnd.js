@@ -8,6 +8,8 @@ const has = (transfer, type) => Array.from(transfer?.types || []).includes(type)
 export const canDropOnShelf = transfer => has(transfer, CARD_MIME) || canDropBookmark(transfer);
 export const canCollect = transfer => has(transfer, SHELF_MIME) || canDropOnShelf(transfer);
 
+const NATIVE_EDITOR_DROP_CLASSES = ["dragover__top", "dragover__bottom"];
+
 export function shelfTransferItems(transfer) {
     const workspace = globalThis.window?.siyuan?.config?.system?.workspaceDir;
     const format = [SHELF_MIME, CARD_MIME].find(type => has(transfer, type));
@@ -28,7 +30,7 @@ export function writeDrag(transfer, items, fromShelf = false) {
     } catch { /* Some WebViews only support native formats. */ }
 }
 
-function destination(node, fromShelf, editorId) {
+function destination(node, fromShelf, editorId, x, y) {
     if (!node?.closest || node.closest("[hidden], [inert]")) return null;
     const group = node.closest("[data-bookmark-drop-group]");
     if (group) return {node: group, groupId: group.dataset.bookmarkDropGroup};
@@ -45,7 +47,66 @@ function destination(node, fromShelf, editorId) {
     }
     const editor = node.closest(".protyle-wysiwyg");
     const targetId = editor && editorId?.(editor);
-    return targetId ? {node: editor, targetId} : null;
+    const location = editor && shelfEditorPlacement(editor, node, y, editorId);
+    return targetId ? {node: editor, targetId, location, editor} : null;
+}
+
+function editorBlock(editor, id) {
+    if (!editor || !id) return null;
+    return [...editor.querySelectorAll("[data-node-id]")].find(node => node.dataset.nodeId === id) || null;
+}
+
+function blockPlacement(editor, block, before, editorId) {
+    if (!editor || !block || !editor.contains(block)) return null;
+    const parent = block.parentElement?.closest("[data-node-id]");
+    const siblings = [...(block.parentElement?.children || [])].filter(child => child.hasAttribute("data-node-id"));
+    const index = siblings.indexOf(block);
+    if (index < 0) return null;
+    return {
+        editorId: editorId?.(editor),
+        parentID: parent?.dataset.nodeId || editorId?.(editor),
+        previousID: before ? siblings[index - 1]?.dataset.nodeId : block.dataset.nodeId,
+        nextID: before ? block.dataset.nodeId : undefined,
+        anchorID: block.dataset.nodeId,
+        before,
+        empty: !block.querySelector('[contenteditable="true"]') ||
+            !block.querySelector('[contenteditable="true"]').textContent.replace(/[\u200B\uFEFF]/g, "").trim() &&
+            !block.querySelector("img,video,audio,iframe,svg,canvas,[data-type='NodeAttributeView'],.render-node"),
+    };
+}
+
+export function shelfEditorPlacement(editor, target, y, editorId) {
+    if (!editor || !target || !editor.contains(target)) return null;
+    let block = target.closest?.("[data-node-id]");
+    if (!block) {
+        const blocks = [...editor.children].filter(child => child.hasAttribute?.("data-node-id"));
+        if (!blocks.length) return null;
+        block = blocks.find(child => {
+            const bounds = child.getBoundingClientRect();
+            return y >= bounds.top && y <= bounds.bottom;
+        });
+        if (!block) {
+            const first = blocks[0].getBoundingClientRect();
+            block = y < first.top ? blocks[0] : blocks.at(-1);
+        }
+    }
+    if (!block) return null;
+    const bounds = block.getBoundingClientRect();
+    return blockPlacement(editor, block, y < bounds.top + bounds.height / 2, editorId);
+}
+
+export function shelfCursorPlacement(editorId) {
+    const selection = document.getSelection?.();
+    if (!selection?.rangeCount || !selection.anchorNode) return null;
+    const node = selection.anchorNode.nodeType === 1 ? selection.anchorNode : selection.anchorNode.parentElement;
+    const editor = node?.closest?.(".protyle-wysiwyg");
+    if (!editor || !editorId?.(editor)) return null;
+    const block = node.closest("[data-node-id]");
+    if (!block) return null;
+    const editable = block.querySelector('[contenteditable="true"]');
+    const empty = !editable || !editable.textContent.replace(/[\u200B\uFEFF]/g, "").trim() &&
+        !editable.querySelector("img,video,audio,iframe,svg,canvas,[data-type='NodeAttributeView'],.render-node");
+    return blockPlacement(editor, block, empty, editorId);
 }
 
 // The floating shelf owns the listeners outside the plugin's workspaces.
@@ -54,6 +115,8 @@ export class ShelfDnd {
         this.root = root;
         this.fromShelf = fromShelf;
         this.actions = {onAdd, onPlace, onBookmark, itemsFor, editorId, onHover, groups};
+        this.nativeIndicator = null;
+        this.nativeIndicatorClass = "";
         const doc = root.ownerDocument;
         this.lifecycle = new doc.defaultView.AbortController();
         const listen = (node, type, callback, capture = false) =>
@@ -67,15 +130,23 @@ export class ShelfDnd {
             // The data store is protected until drop. Use only MIME types during dragover.
             const outgoing = has(transfer, SHELF_MIME);
             if (!outgoing && !canDropOnShelf(transfer)) return;
-            const dest = destination(underMask || event.target, outgoing, editorId);
+            const dest = destination(underMask || event.target, outgoing, editorId, event.clientX, event.clientY);
             // Normal bookmark drops bubble to the view, preserving existing sort rules.
-            if (!dest || (dest.groupId && !underMask)) return;
+            if (!dest || (dest.groupId && !underMask)) {
+                if (outgoing) {
+                    this.clearNativeIndicator();
+                    this.highlight(null);
+                }
+                return;
+            }
             event.preventDefault();
             event.stopPropagation();
             if (event.type === "dragover") {
                 transfer.dropEffect = transfer.effectAllowed === "move" ? "move" : "copy";
+                this.setNativeIndicator(dest);
                 this.highlight(dest.node);
             } else {
+                this.clearNativeIndicator();
                 this.highlight(null);
                 this.commit(dest, shelfTransferItems(transfer), event.clientX, event.clientY);
             }
@@ -113,6 +184,7 @@ export class ShelfDnd {
     }
 
     highlight(node) {
+        if (!node) this.clearNativeIndicator();
         if (node === this.target) return;
         clearTimeout(this.hoverTimer);
         this.target?.removeAttribute("data-shelf-drop");
@@ -123,10 +195,29 @@ export class ShelfDnd {
         }
     }
 
+    setNativeIndicator(dest) {
+        const location = dest?.editor && dest.location;
+        const block = location && editorBlock(dest.editor, location.anchorID);
+        const className = block ? (location.before ? "dragover__top" : "dragover__bottom") : "";
+        if (block === this.nativeIndicator && className === this.nativeIndicatorClass) return;
+        this.clearNativeIndicator();
+        if (!block || !className) return;
+        block.classList.add(className);
+        this.nativeIndicator = block;
+        this.nativeIndicatorClass = className;
+    }
+
+    clearNativeIndicator() {
+        if (!this.nativeIndicator) return;
+        for (const className of NATIVE_EDITOR_DROP_CLASSES) this.nativeIndicator.classList.remove(className);
+        this.nativeIndicator = null;
+        this.nativeIndicatorClass = "";
+    }
+
     commit(dest, items, x, y) {
         if (!items.length || !dest) return;
         if (dest.groupId) this.actions.onBookmark?.(dest.groupId, items.map(item => item.id));
-        else if (dest.targetId) this.actions.onPlace?.(items, dest.targetId, {x, y, target: dest.node});
+        else if (dest.targetId) this.actions.onPlace?.(items, dest.targetId, {x, y, target: dest.node, location: dest.location});
         else this.actions.onAdd?.(items);
     }
 
@@ -157,13 +248,15 @@ export class ShelfDnd {
         if (!this.ghost) return false;
         this.ghost.style.transform = "translate(" + Math.max(0, Math.min(x + 8, window.innerWidth - this.ghost.offsetWidth)) + "px," +
             Math.max(0, y - 48) + "px)";
-        this.dest = destination(node, this.fromShelf, this.actions.editorId);
+        this.dest = destination(node, this.fromShelf, this.actions.editorId, x, y);
+        this.setNativeIndicator(this.dest);
         this.highlight(this.dest?.node);
         return Boolean(this.dest);
     }
 
     endTouch(cancelled, x, y) {
         const {dest, items} = this;
+        this.clearNativeIndicator();
         this.highlight(null);
         this.ghost?.remove();
         this.strip?.remove();
@@ -173,6 +266,7 @@ export class ShelfDnd {
 
     dispose() {
         this.lifecycle.abort();
+        this.clearNativeIndicator();
         this.endTouch(true);
     }
 }

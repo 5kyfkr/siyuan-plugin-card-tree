@@ -9,6 +9,8 @@ import {NativeTreeHoverPreview} from "./hover-preview.js";
 import {documentTabTarget, documentTabTargets} from "./tab-bookmarks.js";
 import {ShelfDialog} from "./shelf-dialog.js";
 import {executeShelfOperation, resolveShelfItems} from "./shelf-ops.js";
+import {loadShelfState} from "./shelf-frame.js";
+import {shelfCursorPlacement} from "./shelf-dnd.js";
 
 const TAB_TYPE = "card-workspace";
 const DOCK_TYPE = "child-cards";
@@ -154,6 +156,24 @@ export default class CardTreePlugin extends Plugin {
         addSwitch("切换页签时恢复展开状态", "开启页签跟随后，切换文档时收起上次自动展开的路径，保留原先展开和手动展开的分支。默认开启。",
             () => this.store.restoreTreeAfterTabSwitch, enabled => this.store.setRestoreTreeAfterTabSwitch(enabled),
             false, () => this.store.followActiveTab);
+        this.setting.addItem({
+            title: "暂存架拖入正文时",
+            description: "默认复制。复制或移动文档时，文档会成为子文档，并在落点插入引用。选择插入块引用时仅引用原文。",
+            createActionElement: () => {
+                const select = document.createElement("select");
+                select.className = "b3-select";
+                select.setAttribute("aria-label", "暂存架拖入正文时");
+                for (const [value, label] of [["copy", "复制块"], ["move", "移动块"], ["ref", "插入块引用"]]) {
+                    const option = document.createElement("option");
+                    option.value = value;
+                    option.textContent = label;
+                    select.append(option);
+                }
+                select.value = this.store.shelfDropOperation;
+                select.addEventListener("change", () => this.store.setShelfDropOperation(select.value));
+                return select;
+            },
+        });
         this.setting.addItem({
             title: "卡片页进入层级",
             description: "设置点击普通文档后进入卡片页的最低层级。笔记本直属文档为第 1 层，低于设定层级时点击标题打开正文。开启思源“启用顶层笔记本文档”后，笔记本根行仍进入卡片页，可点击顶栏名称或从节点菜单打开笔记本正文。默认第 1 层。",
@@ -494,6 +514,15 @@ export default class CardTreePlugin extends Plugin {
             }
         };
         this.eventBus.on("common-menu-open", this.onCommonMenuOpen);
+        const configuredShelfState = settings?.shelfState && typeof settings.shelfState.visible === "boolean"
+            ? this.store.shelfState : loadShelfState();
+        if (configuredShelfState) this.store.setShelfState(configuredShelfState.visible, configuredShelfState.minimized);
+        const shelfState = this.store.shelfState;
+        if (!this.disposed && shelfState.visible) {
+            // Start the shared store before restoring the shelf so its rows resolve against readable notebooks.
+            this.storeStartPromise ||= this.store.start();
+            this.toggleShelf(true, {minimized: shelfState.minimized});
+        }
     }
 
     addTabMenuItems(menuElement, header) {
@@ -586,7 +615,7 @@ export default class CardTreePlugin extends Plugin {
         }
     }
 
-    toggleShelf(open) {
+    toggleShelf(open, {minimized = false} = {}) {
         if (this.disposed) return;
         const visible = open ?? !this.shelfDialog?.visible;
         if (this.shelfDialog) {
@@ -610,8 +639,12 @@ export default class CardTreePlugin extends Plugin {
         this.shelfDialog = new ShelfDialog(Dialog, this.store, {
             ready: this.storeStartPromise,
             mobile: this.mobile,
+            minimized,
             onVisibilityChange: syncToggles,
+            onStateChange: state => this.store.setShelfState(state.visible, state.minimized),
             current: () => this.currentBookmarkDocumentId(),
+            open: id => this.openDocument(id),
+            openBlock: id => this.openBookmarkBlock(id),
             add: items => this.addShelfItems(items),
             place: (...args) => this.requestShelfPlacement(...args),
             menu: (...args) => this.openShelfMenu(...args),
@@ -631,6 +664,9 @@ export default class CardTreePlugin extends Plugin {
 
     openShelfMenu(items, targetId, position) {
         if (!items.length || !targetId || this.disposed || this.shelfBusy || this.shelfPrompt) return;
+        if (position?.target?.matches?.(".protyle-wysiwyg")) {
+            return this.requestShelfPlacement(items, targetId, this.store.shelfDropOperation, false, position);
+        }
         this.shelfMenu?.close();
         const menu = this.shelfMenu = new Menu("card-tree-shelf-actions", () => {
             if (this.shelfMenu === menu) this.shelfMenu = null;
@@ -638,16 +674,19 @@ export default class CardTreePlugin extends Plugin {
         for (const [operation, label, icon] of [
             ["copy", "复制到这里", "iconCopy"], ["move", "移动到这里", "iconMove"], ["ref", "插入块引用", "iconLink"],
         ]) {
-            menu.addItem({label, icon, click: () => this.requestShelfPlacement(items, targetId, operation)});
+            menu.addItem({label, icon, click: () => this.requestShelfPlacement(items, targetId, operation, false, position)});
         }
         menu.open(position);
     }
 
-    async requestShelfPlacement(items, targetId, operation) {
+    async requestShelfPlacement(items, targetId, operation, includeChildren = false, position) {
         if (this.disposed || this.shelfBusy || this.shelfPrompt || !items.length || !targetId) return;
         const move = operation === "move";
         const docs = items.filter(item => item.kind !== "block");
-        const place = (includeChildren = false) => this.placeShelfItems(items, targetId, operation, includeChildren);
+        const cursor = position ? null : shelfCursorPlacement(node =>
+            getAllEditor?.()?.find(editor => editor?.protyle?.wysiwyg?.element === node)?.protyle.block?.rootID);
+        const location = position?.location || (cursor?.editorId === targetId ? cursor : undefined);
+        const place = (copyChildren = includeChildren) => this.placeShelfItems(items, targetId, operation, copyChildren, location);
         if (!move && (operation !== "copy" || !docs.length)) return place();
         const api = this.store.api;
         const {signal} = this.shelfPrompt = new AbortController();
@@ -667,13 +706,18 @@ export default class CardTreePlugin extends Plugin {
         if (!move && docs.every(item => metadata?.get(item.id)?.subFileCount === 0)) return finish(place);
         const text = document.createElement("span");
         text.textContent = "将 " + items.length + " 项放到「" + (target.rootTitle || "未命名文档") + "」。" +
-            (move ? "原位置将不再保留，文档会连同子文档一起移动，块追加到正文末尾。" : "文档将成为目标的子文档，块追加到正文末尾。");
+            (move ? "原位置将不再保留。" : "");
+        if (docs.length) {
+            text.textContent += move ? "文档及其下级文档将一起移入目标文档下。" : "副本将成为目标的子文档。";
+            if (location) text.textContent += "同时在正文指定位置插入子文档引用。";
+        }
+        if (items.length > docs.length) text.textContent += location ? "块将插入指定位置。" : "块将追加到文末。";
         const prompt = confirm(move ? "确认移动" : "复制文档", text.innerHTML, () => finish(place), () => finish(), false,
             move ? undefined : {label: "同时复制子文档", callback: () => finish(() => place(true))}, move ? "移动" : "不含子文档");
         signal.addEventListener("abort", () => prompt?.destroy?.(), {once: true});
     }
 
-    async placeShelfItems(items, targetId, operation, includeChildren = false) {
+    async placeShelfItems(items, targetId, operation, includeChildren = false, position) {
         if (this.disposed || this.shelfBusy) return;
         this.shelfBusy = true;
         this.shelfDialog?.sync();
@@ -685,7 +729,7 @@ export default class CardTreePlugin extends Plugin {
             const current = new Set(this.store.shelfItems.map(item => item.id));
             if (items.some(item => !current.has(item.id))) throw new Error("暂存内容已变化，请重新选择");
             completed = await executeShelfOperation({
-                api: this.store.api, items, targetId, operation, notebooks, includeChildren, signal: this.shelfTasks.signal,
+                api: this.store.api, items, targetId, operation, notebooks, includeChildren, position, signal: this.shelfTasks.signal,
             });
             refresh = true;
             const label = {copy: "已复制", move: "已移动", ref: "已插入块引用"}[operation];

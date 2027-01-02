@@ -175,7 +175,10 @@
 .ct-shelf-dialog .ct-shelf-label[aria-pressed=true] { background: var(--ct-selected); box-shadow: inset 3px 0 var(--ct-accent); }
 .ct-shelf-kind { flex: 0 0 30px; text-align: center; font-size: 11px; color: var(--ct-muted); }
 .ct-shelf-item-label, .ct-shelf-results button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
-.ct-shelf-item-remove { width: 30px; font-size: 17px; }
+.ct-shelf-item-open, .ct-shelf-item-remove { display: grid; place-items: center; flex: 0 0 30px; width: 30px; height: 32px; padding: 6px; }
+.ct-shelf-item-open svg { width: 16px; height: 16px; }
+.ct-shelf-item-open:disabled { opacity: .4; }
+.ct-shelf-item-remove { font-size: 17px; }
 .ct-shelf-footer { position: relative; padding: 8px 12px 12px; border-top: 1px solid var(--ct-border); }
 .ct-shelf-destination label { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; white-space: nowrap; color: var(--ct-muted); }
 .ct-shelf-destination input { width: 100%; min-width: 0; padding: 6px; color: var(--ct-text); font: inherit; background: var(--ct-surface); border: 1px solid var(--ct-border); border-radius: 5px; }

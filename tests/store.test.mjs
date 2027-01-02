@@ -991,3 +991,16 @@ test("synced calendar and diary settings apply as one shared configuration", () 
     }), false);
     store.dispose();
 });
+
+test("shelf drag operation defaults to copy, persists valid choices and rejects unknown values", () => {
+    const writes = [];
+    const store = new CardTreeStore({}, {}, data => writes.push(data.shelfDropOperation));
+    assert.equal(store.shelfDropOperation, "copy");
+    store.setShelfDropOperation("ref");
+    assert.equal(store.settings().shelfDropOperation, "ref");
+    assert.deepEqual(writes, ["ref"]);
+    store.setShelfDropOperation("unknown");
+    assert.equal(store.shelfDropOperation, "copy");
+    assert.deepEqual(writes, ["ref", "copy"]);
+    store.dispose();
+});

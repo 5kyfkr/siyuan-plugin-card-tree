@@ -2,6 +2,22 @@ import {menuIcon} from "./menu-icons.js";
 
 const positionKey = "siyuan-plugin-card-tree.shelf-position";
 const ballKey = positionKey + ".ball";
+const stateKey = "siyuan-plugin-card-tree.shelf-state";
+
+export function loadShelfState() {
+    try {
+        const state = JSON.parse(window.localStorage.getItem(stateKey));
+        if (state && typeof state.visible === "boolean") {
+            return {visible: state.visible, minimized: state.minimized === true};
+        }
+    } catch { /* Local preferences are optional. */ }
+    return null;
+}
+
+function saveShelfState(visible, minimized) {
+    try { window.localStorage.setItem(stateKey, JSON.stringify({visible, minimized})); }
+    catch { /* Private browsing can disable storage. */ }
+}
 
 function loadPosition(key) {
     try {
@@ -72,7 +88,7 @@ function headerButton(header, name, title, path, onClick) {
     return button;
 }
 
-export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityChange}) {
+export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityChange, onStateChange, minimized = false}) {
     const wrapper = dialog.element;
     const frame = wrapper.querySelector(".b3-dialog__container");
     const header = frame.querySelector(".b3-dialog__header");
@@ -90,12 +106,18 @@ export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityC
     frame.classList.add("ct-shelf-dialog");
     frame.setAttribute("aria-modal", "false");
     frame.dataset.shelfDropzone = "";
+    const publishState = (visible, isMinimized) => {
+        saveShelfState(visible, isMinimized);
+        onStateChange?.({visible, minimized: isMinimized});
+    };
+    publishState(true, minimized);
 
     // Keep the panel mounted so selection, scroll and the destination survive minimization.
     const ball = document.createElement("button");
     ball.type = "button";
     ball.className = "ct-shelf-ball";
-    ball.hidden = true;
+    ball.hidden = !minimized;
+    frame.hidden = minimized;
     ball.dataset.shelfDropzone = "";
     ball.innerHTML = menuIcon("tray") + '<span class="ct-shelf-badge" aria-hidden="true"></span>';
     const badge = ball.lastElementChild;
@@ -115,10 +137,15 @@ export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityC
         frame.hidden = true;
         ball.hidden = false;
         place(ball, saved?.left ?? rect.right - ball.offsetWidth, saved?.top ?? rect.top);
+        publishState(true, true);
         ball.focus({preventScroll: true});
     };
     const minimize = headerButton(header, "ct-shelf-minimize", "缩小为悬浮球", "M3 8h10", minimizeShelf);
-    headerButton(header, "ct-shelf-close", "关闭暂存架", "m3 3 10 10M13 3 3 13", onClose);
+    const closeShelf = () => {
+        publishState(false, frame.hidden);
+        onClose();
+    };
+    headerButton(header, "ct-shelf-close", "关闭暂存架", "m3 3 10 10M13 3 3 13", closeShelf);
     const setVisible = visible => {
         if (visible === !overlay.hidden) return;
         if (!visible && overlay.contains(document.activeElement)) document.activeElement.blur();
@@ -127,6 +154,7 @@ export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityC
             fit(frame.hidden ? ball : frame);
             (frame.hidden ? ball : minimize).focus({preventScroll: true});
         }
+        publishState(visible, frame.hidden);
         onVisibilityChange?.();
     };
     const expand = () => {
@@ -136,6 +164,7 @@ export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityC
         else {
             fit(frame);
             minimize.focus({preventScroll: true});
+            publishState(true, false);
         }
     };
     enableMove(ball, ball, ballKey, expand);
@@ -146,7 +175,7 @@ export function createShelfFrame(dialog, signal, {mobile, onClose, onVisibilityC
         if (event.key !== "Escape" || event.isComposing) return;
         event.stopPropagation();
         if (event.target.matches("input") && event.target.value) return;
-        onClose();
+        closeShelf();
     }, {signal});
 
     const saved = loadPosition(positionKey);

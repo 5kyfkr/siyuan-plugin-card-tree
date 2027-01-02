@@ -255,6 +255,10 @@ export class KernelAPI {
         return this.post("/api/filetree/moveDocsByID", {fromIDs: [id], toID}, signal, {timeoutMs: 0});
     }
 
+    async moveDocs(fromPaths, toNotebook, toPath, signal) {
+        return this.post("/api/filetree/moveDocs", {fromPaths, toNotebook, toPath}, signal, {timeoutMs: 0});
+    }
+
     async duplicateDoc(id, includeChildren, signal) {
         return this.post(includeChildren ? "/api/filetree/duplicateDocTree" : "/api/filetree/duplicateDoc", {id}, signal, {
             timeoutMs: 0, notFoundMessage: "此版本的思源不支持复制文档树，请升级后重试",
@@ -273,6 +277,11 @@ export class KernelAPI {
 
     async appendBlock(data, parentID, signal, dataType = "markdown") {
         return this.post("/api/block/appendBlock", {dataType, data, parentID}, signal);
+    }
+
+    async insertBlock(data, position, signal, dataType = "markdown") {
+        const {parentID, previousID, nextID} = position || {};
+        return this.post("/api/block/insertBlock", {dataType, data, parentID, previousID, nextID}, signal);
     }
 
     async moveBlock(id, parentID, signal, previousID) {

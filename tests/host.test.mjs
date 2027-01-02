@@ -1969,6 +1969,12 @@ test("the tab and dock share a single shelf, moves require confirmation and keep
         async blockInfo(id) { return {rootID: id, rootTitle: "<b>目标</b>", path: "/" + id + ".sy", box: "box"}; },
         async docsInfo(ids) { return new Map(ids.map(id => [id, {subFileCount: 2}])); },
         async duplicateDoc(id, deep) { writes.push([id, deep]); return {id: id + "-copy"}; },
+        async moveDocs(paths, notebook, path) {
+            const source = paths[0].replace(/^\//, "").replace(/\.sy$/, "");
+            const target = path.replace(/^\//, "").replace(/\.sy$/, "");
+            writes.push([source, target]);
+            if (source === "second") throw Error("failed");
+        },
         async moveDocsByID(id, target) {
             writes.push([id, target]);
             if (id === "second") throw Error("failed");
@@ -2042,6 +2048,107 @@ test("the tab and dock share a single shelf, moves require confirmation and keep
     plugin.toggleShelf(true);
     calls.dialogs[0].element.querySelector(".ct-shelf-close").click();
     assert.equal(plugin.shelfDialog, null);
+});
+
+test("shelf document buttons capture the cursor before confirmation and drops use their own indicator", async t => {
+    const {plugin, calls, dom, setAllEditors} = await pluginFor("desktop", {shelfItems: [{id: "source", kind: "doc"}]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {document} = dom.window;
+    const editor = document.body.appendChild(document.createElement("div"));
+    editor.className = "protyle-wysiwyg";
+    editor.innerHTML = '<div data-node-id="drop"><div contenteditable="true">落点</div></div>' +
+        '<div data-node-id="cursor"><div contenteditable="true">有内容</div></div>';
+    editor.firstElementChild.getBoundingClientRect = () => ({top: 10, height: 20});
+    setAllEditors([{protyle: {wysiwyg: {element: editor}, block: {rootID: "target"}}}]);
+    const writes = [];
+    plugin.store.setNotebooks([{id: "box"}]);
+    Object.assign(plugin.store.api, {
+        async notebooks() { return [{id: "box"}]; },
+        async blockInfo(id) { return {rootID: id, rootTitle: id, box: "box", path: "/" + id + ".sy"}; },
+        async docsInfo() { return new Map([["source", {subFileCount: 1}]]); },
+        async duplicateDoc() { return {id: "copy", path: "/copy.sy"}; },
+        async moveDocs(paths) { writes.push(paths[0]); },
+        async refText(id) { return id === "copy" ? "副本" : "原文"; },
+        async insertBlock(data, point) {
+            writes.push([data, point.previousID, point.nextID]);
+            if (point.nextID === "drop") throw Error("插入位置失效");
+        },
+    });
+    plugin.toggleShelf(true);
+    await new Promise(setImmediate);
+    const shelf = plugin.shelfDialog;
+    shelf.choose({id: "target", title: "目标"});
+    const selection = document.getSelection();
+    selection.collapse(editor.lastElementChild.firstElementChild.firstChild, 1);
+    shelf.root.querySelector('[data-operation="copy"]').click();
+    await new Promise(setImmediate);
+    assert.match(calls.confirmations[0][1], /插入子文档引用/);
+    selection.removeAllRanges();
+    await calls.confirmations[0][2]();
+    assert.deepEqual(writes, ["/copy.sy", ["((copy '副本'))", "cursor", undefined]]);
+    assert.equal(plugin.store.shelfItems.length, 1);
+
+    plugin.store.setShelfDropOperation("move");
+    selection.collapse(editor.lastElementChild.firstElementChild.firstChild, 1);
+    const transfer = new Map();
+    const dataTransfer = {get types() { return [...transfer.keys()]; },
+        setData: (key, value) => transfer.set(key, value), getData: key => transfer.get(key)};
+    const drag = (node, type) => {
+        const event = new dom.window.MouseEvent(type, {bubbles: true, cancelable: true, clientY: 12});
+        Object.defineProperty(event, "dataTransfer", {value: dataTransfer});
+        node.dispatchEvent(event);
+    };
+    drag(shelf.list.firstElementChild, "dragstart");
+    drag(editor.firstElementChild, "dragover");
+    assert.ok(editor.firstElementChild.classList.contains("dragover__top"));
+    drag(editor.firstElementChild, "drop");
+    assert.ok(!editor.firstElementChild.classList.contains("dragover__top"));
+    await new Promise(setImmediate);
+    assert.match(calls.confirmations[1][1], /插入子文档引用/);
+    await calls.confirmations[1][2]();
+    assert.deepEqual(writes.slice(2), ["/source.sy", ["((source '原文'))", undefined, "drop"]]);
+    assert.match(calls.messages.at(-1).message, /子文档已移动.*插入引用失败/);
+    assert.equal(plugin.store.shelfItems.length, 0);
+});
+
+test("the shelf restores its visible minimized form after plugin reload and its drag operation setting is exposed", async t => {
+    const dom = new JSDOM("<!doctype html><body></body>", {url: "http://localhost/"});
+    const first = await pluginFor("desktop", {}, dom);
+    first.plugin.toggleShelf(true);
+    assert.deepEqual(JSON.parse(dom.window.localStorage.getItem("siyuan-plugin-card-tree.shelf-state")), {visible: true, minimized: false});
+    await first.plugin.onunload();
+    const expandedSettings = first.calls.saved.at(-1).data;
+    assert.deepEqual({...expandedSettings.shelfState}, {visible: true, minimized: false});
+
+    const second = await pluginFor("desktop", expandedSettings, new JSDOM("<!doctype html><body></body>", {url: "http://localhost/"}));
+    assert.ok(second.plugin.shelfDialog?.visible);
+    assert.equal(second.plugin.shelfDialog.expanded, true);
+    second.plugin.shelfDialog.minimize();
+    assert.deepEqual(JSON.parse(second.dom.window.localStorage.getItem("siyuan-plugin-card-tree.shelf-state")), {visible: true, minimized: true});
+    await second.plugin.onunload();
+    const minimizedSettings = second.calls.saved.at(-1).data;
+    assert.deepEqual({...minimizedSettings.shelfState}, {visible: true, minimized: true});
+
+    const third = await pluginFor("desktop", minimizedSettings, new JSDOM("<!doctype html><body></body>", {url: "http://localhost/"}));
+    t.after(async () => { await third.plugin.onunload(); dom.window.close(); });
+    const shelf = third.plugin.shelfDialog;
+    assert.ok(shelf?.visible);
+    assert.equal(shelf.expanded, false);
+    assert.equal(shelf.root.closest(".ct-shelf-dialog").hidden, true);
+    assert.equal(shelf.root.closest(".ct-shelf-overlay").querySelector(".ct-shelf-ball").hidden, false);
+    const setting = third.plugin.setting.items.find(item => item.title === "暂存架拖入正文时");
+    const select = setting.createActionElement();
+    assert.deepEqual([...select.options].map(option => [option.value, option.textContent]), [
+        ["copy", "复制块"], ["move", "移动块"], ["ref", "插入块引用"],
+    ]);
+    select.value = "ref";
+    select.dispatchEvent(new third.dom.window.Event("change"));
+    assert.equal(third.plugin.store.shelfDropOperation, "ref");
+    shelf.root.closest(".ct-shelf-overlay").querySelector(".ct-shelf-close").click();
+    assert.deepEqual(JSON.parse(third.dom.window.localStorage.getItem("siyuan-plugin-card-tree.shelf-state")), {visible: false, minimized: true});
+    await third.plugin.flushSettings();
+    assert.deepEqual({...third.calls.saved.at(-1).data.shelfState}, {visible: false, minimized: true});
+    third.dom.window.close();
 });
 
 test("a late sync read cannot replace a newer local bookmark edit", async t => {

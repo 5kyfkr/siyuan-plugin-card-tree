@@ -1,6 +1,52 @@
 import {parentPath} from "./content.js";
 import {normalizeShelfItems} from "./store.js";
 
+// SiYuan's create event can still be selecting the duplicate in the native
+// file tree after duplicateDoc returns. Moving it too early breaks that lookup.
+async function waitForNativeDuplicateSelection(id, signal) {
+    const tree = globalThis.document?.querySelector(".file-tree__items");
+    if (!tree) return;
+    const timeoutAt = Date.now() + 1200;
+    while (Date.now() < timeoutAt) {
+        signal?.throwIfAborted();
+        if (tree.querySelector(`li.file-tree__row[data-node-id="${id}"]`)) {
+            await new Promise(resolve => setTimeout(resolve, 60));
+            return;
+        }
+        await new Promise(resolve => setTimeout(resolve, 40));
+    }
+}
+
+async function placeDocument(api, source, target, operation, includeChildren, signal) {
+    const copying = operation === "copy";
+    const copy = copying ? await api.duplicateDoc(source.id, includeChildren, signal) : null;
+    const id = copying ? copy?.id : source.id;
+    if (!id || copying && id === source.id) throw new Error("未取得有效的文档副本 ID，请检查来源目录");
+    if (copying && parentPath(source.info.path) === target.info.path) return id;
+
+    try {
+        if (copying) await waitForNativeDuplicateSelection(id, signal);
+        signal?.throwIfAborted();
+        // The new ID may not be indexed yet. Prefer the path returned by SiYuan.
+        const path = copying ? copy.path : source.info.path;
+        if (path && api.moveDocs) await api.moveDocs([path], target.info.box, target.info.path, signal);
+        else await api.moveDocsByID(id, target.id, signal);
+    } catch (error) {
+        if (copying) throw new Error("副本已创建，放入目标失败，请检查原目录（" + id + "）。" + error.message);
+        throw error;
+    }
+    return id;
+}
+
+async function insertReference(api, id, targetId, position, signal) {
+    // SiYuan supplies the escaped anchor text for the dynamic reference.
+    const text = await api.refText(id, signal);
+    signal?.throwIfAborted();
+    const data = "((" + id + " '" + text + "'))";
+    if (position) return api.insertBlock(data, position, signal);
+    return api.appendBlock(data, targetId, signal);
+}
+
 // The stored kind is a display hint. A write always checks the current kernel record.
 export async function resolveShelfItems(api, items, signal, notebooks) {
     const result = [];
@@ -9,10 +55,9 @@ export async function resolveShelfItems(api, items, signal, notebooks) {
         signal?.throwIfAborted();
         const batch = await Promise.all(entries.slice(start, start + 12).map(async item => {
             const info = await api.blockInfo(item.id, signal).catch(() => null);
-            if (!info?.rootID || !info.box || !info.path?.endsWith(".sy") ||
-                notebooks && !notebooks.some(book => book.id === info.box)) {
-                return {...item, unavailable: true};
-            }
+            const readable = Boolean(info?.rootID && info.box && info.path?.endsWith(".sy") &&
+                (!notebooks || notebooks.some(book => book.id === info.box)));
+            if (!readable) return {...item, unavailable: true};
             return {id: item.id, kind: info.rootID === item.id ? "doc" : "block",
                 title: info.rootTitle || "未命名文档", info};
         }));
@@ -94,51 +139,63 @@ async function prepareBlocks(api, blocks, operation, signal) {
     return copies;
 }
 
-export async function executeShelfOperation({api, items, targetId, operation, signal, notebooks, includeChildren = false}) {
+export async function executeShelfOperation({api, items, targetId, operation, signal, notebooks, includeChildren = false, position}) {
     if (!targetId) throw new Error("请选择目标文档");
     if (!["copy", "move", "ref"].includes(operation)) throw new Error("未知的暂存架操作");
     const [target] = await resolveShelfItems(api, [targetId], signal, notebooks);
     const sources = await resolveShelfItems(api, items, signal, notebooks);
     validate(sources, target, operation, notebooks);
+    if (position && (position.editorId !== targetId || !position.parentID ||
+        operation === "move" && sources.some(source => source.id === position.anchorID))) {
+        throw new Error("正文插入位置已变化，请重新拖动或放置");
+    }
     const blocks = sources.filter(item => item.kind === "block");
     const copies = await prepareBlocks(api, blocks, operation, signal);
-    let previousID;
-    if (operation === "move" && blocks.length) {
+    let previousID = position?.previousID;
+    if (!position && operation === "move" && blocks.length) {
         // Without a sibling anchor moveBlock prepends. Chain each move after the last one.
         previousID = await api.tailBlock(targetId, signal);
     }
 
-    const completed = [];
+    const completed = new Set();
+    // Inserting after a fixed anchor reverses successive inserts. Moves instead
+    // advance previousID through both moved blocks and inserted references.
+    const ordered = position && !position.before && operation !== "move" ? [...sources].reverse() : sources;
     try {
-        for (const source of sources) {
+        for (const source of ordered) {
             signal?.throwIfAborted();
             if (operation === "ref") {
-                // Match SiYuan's native reference insertion. The kernel supplies escaped anchor text.
-                const text = await api.refText(source.id, signal);
-                signal?.throwIfAborted();
-                await api.appendBlock("((" + source.id + " '" + text + "'))", targetId, signal);
+                await insertReference(api, source.id, targetId, position, signal);
             } else if (source.kind === "doc") {
-                const copy = operation === "copy" ? await api.duplicateDoc(source.id, includeChildren, signal) : null;
-                const id = operation === "copy" ? copy?.id : source.id;
-                if (!id || copy && id === source.id) throw new Error("未取得有效的文档副本 ID，请检查来源目录");
-                if (!copy || parentPath(source.info.path) !== target.info.path) {
-                    try { await api.moveDocsByID(id, targetId, signal); }
-                    catch (error) {
-                        if (copy) throw new Error("副本已创建，放入目标失败，请检查原目录（" + id + "）。" + error.message);
-                        throw error;
-                    }
+                const id = await placeDocument(api, source, target, operation, includeChildren, signal);
+                // The child document already exists even if the following write fails.
+                completed.add(source.id);
+                if (!position) continue;
+                const point = operation === "move" ? {...position, previousID} : position;
+                let result;
+                try {
+                    result = await insertReference(api, id, targetId, point, signal);
+                } catch (error) {
+                    const status = operation === "copy" ? "子文档已创建" : "子文档已移动";
+                    throw new Error(status + "，但插入引用失败。" + error.message);
                 }
+                if (operation === "move" && source !== ordered.at(-1)) {
+                    previousID = result?.[0]?.doOperations?.[0]?.id;
+                    if (!previousID) throw new Error("已插入子文档引用，无法确定下一项的插入位置");
+                }
+                continue;
             } else if (operation === "copy") {
-                await api.appendBlock(copies.get(source.id), targetId, signal, "dom");
+                if (position) await api.insertBlock(copies.get(source.id), position, signal, "dom");
+                else await api.appendBlock(copies.get(source.id), targetId, signal, "dom");
             } else {
-                await api.moveBlock(source.id, targetId, signal, previousID);
+                await api.moveBlock(source.id, position?.parentID || targetId, signal, previousID);
                 previousID = source.id;
             }
-            completed.push(source.id);
+            completed.add(source.id);
         }
     } catch (error) {
-        error.completed = completed;
+        error.completed = sources.filter(source => completed.has(source.id)).map(source => source.id);
         throw error;
     }
-    return completed;
+    return sources.filter(source => completed.has(source.id)).map(source => source.id);
 }

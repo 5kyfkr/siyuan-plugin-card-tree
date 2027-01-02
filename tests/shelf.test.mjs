@@ -4,7 +4,7 @@ import {JSDOM} from "jsdom";
 import {KernelAPI} from "../src/api.js";
 import {CardTreeStore} from "../src/store.js";
 import {executeShelfOperation, resolveShelfItems} from "../src/shelf-ops.js";
-import {CARD_MIME, SHELF_MIME, ShelfDnd, shelfTransferItems, writeDrag} from "../src/shelf-dnd.js";
+import {CARD_MIME, SHELF_MIME, ShelfDnd, shelfCursorPlacement, shelfEditorPlacement, shelfTransferItems, writeDrag} from "../src/shelf-dnd.js";
 import {ShelfDialog} from "../src/shelf-dialog.js";
 
 const doc = (id, path = "/" + id + ".sy", box = "box") => ({rootID: id, rootTitle: id, path, box});
@@ -136,6 +136,56 @@ test("moves use the last direct child, chain the previous ID and report only com
     assert.deepEqual(calls, [["a", "target", "last"], ["b", "target", "a"]]);
 });
 
+test("copy, move and reference operations honor an editor insertion point and preserve item order", async t => {
+    browser(t);
+    const calls = [];
+    const position = {editorId: "target", parentID: "container", previousID: "before", anchorID: "after", nextID: "after", before: true};
+    const api = {
+        async blockInfo(id) { return doc(id === "target" ? id : "root"); },
+        async blockDOMs(ids) { return Object.fromEntries(ids.map(id => [id, markup(id)])); },
+        async refText(id) { return "锚文本-" + id; },
+        async insertBlock(data, point, signal, type = "markdown") { calls.push(["insert", data, {...point}, type]); },
+        async moveBlock(id, parent, signal, previous) { calls.push(["move", id, parent, previous]); },
+    };
+    await executeShelfOperation({api, items: ["a", "b"], targetId: "target", operation: "copy", position});
+    assert.deepEqual(calls.map(call => call[0]), ["insert", "insert"]);
+    assert.match(calls[0][1], /data-node-id="20270101120000-copy001"/);
+    assert.match(calls[1][1], /data-node-id="20270101120000-copy002"/);
+    assert.deepEqual(calls[0][2], position);
+    assert.equal(calls[0][3], "dom");
+    calls.length = 0;
+    await executeShelfOperation({api, items: ["a", "b"], targetId: "target", operation: "ref", position});
+    assert.deepEqual(calls.map(call => call[1]), ["((a '锚文本-a'))", "((b '锚文本-b'))"]);
+    calls.length = 0;
+    await executeShelfOperation({api, items: ["a", "b"], targetId: "target", operation: "move", position: {...position, nextID: undefined}});
+    assert.deepEqual(calls, [["move", "a", "container", "before"], ["move", "b", "container", "a"]]);
+    await assert.rejects(executeShelfOperation({api, items: ["after"], targetId: "target", operation: "move", position}), /插入位置已变化/);
+});
+
+test("editor drag positions use the block under the pointer and cursor positions use the current block", t => {
+    browser(t, '<div class="protyle-wysiwyg"><div data-node-id="before"><div contenteditable="true">先前</div></div>' +
+        '<div data-node-id="current"><div contenteditable="true">当前内容</div></div>' +
+        '<div data-node-id="empty"><div contenteditable="true">\u200b</div></div></div>');
+    const editor = document.querySelector(".protyle-wysiwyg");
+    const blocks = [...editor.querySelectorAll("[data-node-id]")];
+    blocks.forEach((block, index) => block.getBoundingClientRect = () => ({top: index * 30, height: 20}));
+    const editorId = () => "target";
+    assert.deepEqual(shelfEditorPlacement(editor, blocks[1].firstElementChild, 35, editorId), {
+        editorId: "target", parentID: "target", previousID: "before", nextID: "current", anchorID: "current", before: true, empty: false,
+    });
+    const point = document.createRange();
+    point.selectNodeContents(blocks[1].firstElementChild);
+    point.collapse(false);
+    document.getSelection().removeAllRanges();
+    document.getSelection().addRange(point);
+    assert.equal(shelfCursorPlacement(editorId).previousID, "current");
+    point.selectNodeContents(blocks[2].firstElementChild);
+    point.collapse(false);
+    document.getSelection().removeAllRanges();
+    document.getSelection().addRange(point);
+    assert.equal(shelfCursorPlacement(editorId).nextID, "empty");
+});
+
 test("document copies relocate the new tree only, including same-parent and failed relocation cases", async () => {
     const calls = [];
     const api = {
@@ -148,6 +198,126 @@ test("document copies relocate the new tree only, including same-parent and fail
     await execute(api, ["doc"], "move");
     assert.deepEqual(calls, [["duplicate", "doc", true], ["move", "doc-copy", "target"], ["duplicate", "child", true], ["move", "doc", "target"]]);
     await assert.rejects(execute(api, ["bad"], "copy"), /副本已创建.*bad-copy/);
+});
+
+test("document copies use the returned path while the new tree index is catching up", async () => {
+    const calls = [];
+    const api = {
+        async blockInfo(id) { return doc(id === "target" ? id : "source", id === "target" ? "/target.sy" : "/source.sy"); },
+        async duplicateDoc() { return {id: "source-copy", notebook: "box", path: "/source-copy.sy"}; },
+        async moveDocs(paths, notebook, path) { calls.push([paths, notebook, path]); },
+        async moveDocsByID() { throw Error("should use the path API"); },
+    };
+    await execute(api, ["source"], "copy", "target");
+    assert.deepEqual(calls, [[["/source-copy.sy"], "box", "/target.sy"]]);
+});
+
+test("document moves use the already resolved source path", async () => {
+    const calls = [];
+    const api = {
+        async blockInfo(id) { return doc(id === "target" ? id : "source", id === "target" ? "/target.sy" : "/source.sy"); },
+        async moveDocs(paths, notebook, path) { calls.push([paths, notebook, path]); },
+        async moveDocsByID() { throw Error("should use the path API"); },
+    };
+    await execute(api, ["source"], "move", "target");
+    assert.deepEqual(calls, [[["/source.sy"], "box", "/target.sy"]]);
+});
+
+test("a copy waits for the native tree row before relocation and references only the relocated copy", async t => {
+    browser(t, '<ul class="file-tree__items"></ul>');
+    t.mock.timers.enable({apis: ["setTimeout", "Date"]});
+    const calls = [];
+    const position = {editorId: "target", parentID: "target", previousID: "p", anchorID: "p", before: false};
+    const api = {
+        async blockInfo(id) { return doc(id); },
+        async duplicateDoc(id, deep) { calls.push(["copy", id, deep]); return {id: "copy", path: "/copy.sy"}; },
+        async moveDocs(paths, box, path) { calls.push(["move", ...paths, box, path]); },
+        async refText(id) { calls.push(["text", id]); return "Tom&#39;s 副本"; },
+        async insertBlock(data, point) { calls.push(["insert", data, point]); },
+    };
+    const pending = executeShelfOperation({api, items: ["original"], targetId: "target", operation: "copy",
+        includeChildren: true, position});
+    await new Promise(setImmediate);
+    assert.deepEqual(calls, [["copy", "original", true]]);
+    t.mock.timers.tick(40);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 1);
+    document.querySelector("ul").innerHTML = '<li class="file-tree__row" data-node-id="copy"></li>';
+    t.mock.timers.tick(40);
+    await new Promise(setImmediate);
+    assert.equal(calls.length, 1);
+    t.mock.timers.tick(60);
+    assert.deepEqual(await pending, ["original"]);
+    assert.deepEqual(calls.slice(1), [["move", "/copy.sy", "box", "/target.sy"], ["text", "copy"],
+        ["insert", "((copy 'Tom&#39;s 副本'))", position]]);
+});
+
+test("copying a direct child references its new sibling, while reference mode only links the original", async () => {
+    const calls = [];
+    const position = {editorId: "target", parentID: "container", nextID: "empty", anchorID: "empty", before: true};
+    const api = {
+        async blockInfo(id) { return id === "child" ? doc(id, "/target/child.sy") : doc(id); },
+        async duplicateDoc(id) { calls.push(["copy", id]); return {id: "copy", path: "/target/copy.sy"}; },
+        async refText(id) { return id === "copy" ? "副本" : "原文"; },
+        async insertBlock(data, point) { calls.push(["insert", data, point]); },
+    };
+    for (const operation of ["copy", "ref"]) {
+        await executeShelfOperation({api, items: ["child"], targetId: "target", operation, position});
+    }
+    assert.deepEqual(calls, [["copy", "child"], ["insert", "((copy '副本'))", position],
+        ["insert", "((child '原文'))", position]]);
+});
+
+test("mixed block and child document placements preserve shelf order on either side of a block", async t => {
+    browser(t);
+    const items = ["first", "doc", "last"];
+    for (const operation of ["copy", "move"]) for (const before of [true, false]) {
+        const body = ["a", "b"];
+        const position = {editorId: "target", parentID: "container", previousID: "a", before,
+            nextID: before ? "b" : undefined, anchorID: before ? "b" : "a"};
+        const refId = operation === "copy" ? "copy" : "doc";
+        const insert = (id, {parentID, previousID, nextID}) => {
+            assert.equal(parentID, "container");
+            const index = nextID ? body.indexOf(nextID) : body.indexOf(previousID) + 1;
+            body.splice(index, 0, id);
+        };
+        const api = {
+            async blockInfo(id) { return doc(["doc", "target"].includes(id) ? id : "root"); },
+            async blockDOMs(ids) { return Object.fromEntries(ids.map(id => [id, markup(id, "NodeParagraph", id)])); },
+            async duplicateDoc() { return {id: "copy", path: "/copy.sy"}; },
+            async moveDocs(paths) { assert.deepEqual(paths, ["/" + refId + ".sy"]); },
+            async refText(id) { assert.equal(id, refId); return "标题"; },
+            async insertBlock(data, point, signal, type) {
+                if (type === "dom") return insert(data.match(/>(first|last)</)[1], point);
+                assert.equal(data, "((" + refId + " '标题'))");
+                insert("reference", point);
+                return [{doOperations: [{action: "insert", id: "reference"}]}];
+            },
+            async moveBlock(id, parentID, signal, previousID) { insert(id, {parentID, previousID}); },
+        };
+        assert.deepEqual(await executeShelfOperation({api, items, targetId: "target", operation, position}), items);
+        assert.deepEqual(body, ["a", "first", "reference", "last", "b"]);
+    }
+});
+
+test("a failed reference reports the already placed document and never repeats a write", async () => {
+    for (const operation of ["copy", "move"]) {
+        const paths = [];
+        const api = {
+            async blockInfo(id) { return doc(id); },
+            async duplicateDoc() { return {id: "copy", path: "/copy.sy"}; },
+            async moveDocs(from) { paths.push(...from); },
+            async refText() { return "标题"; },
+            async insertBlock() { throw Error("位置失效"); },
+        };
+        const position = {editorId: "target", parentID: "target", nextID: "p", anchorID: "p", before: true};
+        await assert.rejects(executeShelfOperation({api, items: ["first", "last"], targetId: "target", operation, position}), error => {
+            assert.deepEqual(error.completed, ["first"]);
+            assert.match(error.message, /子文档已(创建|移动).*插入引用失败.*位置失效/);
+            return true;
+        });
+        assert.deepEqual(paths, [operation === "copy" ? "/copy.sy" : "/first.sy"]);
+    }
 });
 
 test("write preflight rejects hierarchy conflicts, read-only and unavailable documents before any write", async () => {
@@ -201,22 +371,26 @@ test("shelf requests use SiYuan document and block payloads including an empty t
     await api.duplicateDoc("a", false);
     await api.duplicateDoc("a", true);
     await api.moveDocsByID("a-copy", "b");
+    await api.moveDocs(["/a-copy.sy"], "box", "/b.sy");
     await api.blockDOMs(["p"]);
     const tail = await api.tailBlock("b");
     await api.moveBlock("p", "b", undefined, tail);
     await api.moveBlock("q", "b", undefined, "p");
     await api.appendBlock("((q))", "b");
     await api.appendBlock("<div/>", "b", undefined, "dom");
+    await api.insertBlock("<div/>", {parentID: "b", previousID: "p"}, undefined, "dom");
     assert.deepEqual(calls, [
         ["/api/filetree/duplicateDoc", {id: "a"}],
         ["/api/filetree/duplicateDocTree", {id: "a"}],
         ["/api/filetree/moveDocsByID", {fromIDs: ["a-copy"], toID: "b"}],
+        ["/api/filetree/moveDocs", {fromPaths: ["/a-copy.sy"], toNotebook: "box", toPath: "/b.sy"}],
         ["/api/block/getBlockDOMs", {ids: ["p"]}],
         ["/api/block/getTailChildBlocks", {id: "b", n: 1}],
         ["/api/block/moveBlock", {id: "p", parentID: "b"}],
         ["/api/block/moveBlock", {id: "q", parentID: "b", previousID: "p"}],
         ["/api/block/appendBlock", {dataType: "markdown", data: "((q))", parentID: "b"}],
         ["/api/block/appendBlock", {dataType: "dom", data: "<div/>", parentID: "b"}],
+        ["/api/block/insertBlock", {dataType: "dom", data: "<div/>", parentID: "b", previousID: "p"}],
     ]);
 });
 
@@ -313,6 +487,62 @@ test("gutter block drags deduplicate and foreign workspaces are ignored", t => {
     assert.deepEqual(shelfTransferItems(local), []);
 });
 
+test("dropping a shelf block on editor content reports its exact insertion point", t => {
+    browser(t, '<div class="protyle-wysiwyg"><div data-node-id="anchor"><div contenteditable="true">内容</div></div></div>');
+    const editor = document.querySelector(".protyle-wysiwyg");
+    const block = editor.firstElementChild;
+    block.getBoundingClientRect = () => ({top: 10, height: 20});
+    const calls = [];
+    const dnd = new ShelfDnd(document.body, {fromShelf: true, editorId: () => "target", onPlace: (...args) => calls.push(args)});
+    const payload = transfer();
+    writeDrag(payload, [{id: "block", kind: "block"}], true);
+    const dragAt = type => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {dataTransfer: {value: payload}, clientY: {value: 15}});
+        block.firstElementChild.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    assert.equal(dragAt("dragover"), true);
+    assert.equal(block.classList.contains("dragover__top"), true);
+    assert.equal(dragAt("drop"), true);
+    assert.equal(block.classList.contains("dragover__top"), false);
+    assert.equal(calls.length, 1);
+    assert.deepEqual(calls[0][2].location, {
+        editorId: "target", parentID: "target", previousID: undefined, nextID: "anchor", anchorID: "anchor", before: true, empty: false,
+    });
+    dnd.dispose();
+});
+
+test("editor shelf drags use native top and bottom indicators and clear stale indicators", t => {
+    browser(t, '<div class="protyle-wysiwyg"><div data-node-id="first"><div contenteditable="true">第一</div></div>' +
+        '<div data-node-id="second"><div contenteditable="true">第二</div></div></div>');
+    const editor = document.querySelector(".protyle-wysiwyg");
+    const [first, second] = [...editor.children];
+    first.getBoundingClientRect = () => ({top: 10, height: 20, bottom: 30});
+    second.getBoundingClientRect = () => ({top: 40, height: 20, bottom: 60});
+    const dnd = new ShelfDnd(document.body, {fromShelf: true, editorId: () => "target", onPlace() {}});
+    const payload = transfer();
+    writeDrag(payload, [{id: "block", kind: "block"}], true);
+    const dragAt = (node, y, type = "dragover") => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperties(event, {dataTransfer: {value: payload}, clientX: {value: 30}, clientY: {value: y}});
+        node.firstElementChild.dispatchEvent(event);
+        return event.defaultPrevented;
+    };
+    assert.equal(dragAt(first, 15), true);
+    assert.equal(first.classList.contains("dragover__top"), true);
+    assert.equal(first.classList.contains("dragover__bottom"), false);
+    assert.equal(dragAt(first, 28), true);
+    assert.equal(first.classList.contains("dragover__top"), false);
+    assert.equal(first.classList.contains("dragover__bottom"), true);
+    assert.equal(dragAt(second, 45), true);
+    assert.equal(first.classList.contains("dragover__bottom"), false);
+    assert.equal(second.classList.contains("dragover__top"), true);
+    assert.equal(dragAt(second, 55, "drop"), true);
+    assert.equal(second.classList.contains("dragover__top"), false);
+    dnd.dispose();
+});
+
 class TestDialog {
     constructor(options) {
         this.element = document.createElement("div");
@@ -336,6 +566,38 @@ test("empty shelf guidance does not advertise document tabs as draggable", async
     await new Promise(setImmediate);
     assert.equal(shelf.list.querySelector(".ct-shelf-empty span").textContent, "拖入卡片、文档树节点或正文块");
     assert.doesNotMatch(shelf.list.textContent, /页签/);
+    shelf.destroy();
+    store.dispose();
+});
+
+test("shelf jump buttons open documents and locate blocks, while unavailable items stay disabled", async t => {
+    browser(t);
+    window.siyuan = {dialogs: []};
+    const opened = [];
+    const store = new CardTreeStore({
+        async blockInfo(id) {
+            if (id === "missing") return null;
+            if (id === "block") return {...doc("document"), rootID: "document", rootTitle: "文档"};
+            return doc(id);
+        },
+        async blockDOMs(ids) { return Object.fromEntries(ids.map(id => [id, markup(id)])); },
+    }, {shelfItems: ["document", "block", "missing"]});
+    store.setNotebooks([{id: "box"}]);
+    const shelf = new ShelfDialog(TestDialog, store, {
+        current: () => "", open: id => opened.push(["doc", id]), openBlock: id => opened.push(["block", id]), closed() {},
+    });
+    await new Promise(setImmediate);
+    const rows = [...shelf.list.querySelectorAll("[data-shelf-id]")];
+    assert.deepEqual(rows.map(row => row.dataset.shelfKind), ["doc", "block", "unknown"]);
+    assert.deepEqual([...rows[0].children].map(button => button.className),
+        ["ct-shelf-label", "ct-button ct-shelf-item-open", "ct-button ct-shelf-item-remove"]);
+    assert.equal(rows[0].querySelector(".ct-shelf-item-open").getAttribute("aria-label"), "打开笔记");
+    assert.equal(rows[1].querySelector(".ct-shelf-item-open").getAttribute("aria-label"), "定位块");
+    assert.equal(rows[2].querySelector(".ct-shelf-item-open").disabled, true);
+    rows[0].querySelector(".ct-shelf-item-open").click();
+    rows[1].querySelector(".ct-shelf-item-open").click();
+    rows[2].querySelector(".ct-shelf-item-open").click();
+    assert.deepEqual(opened, [["doc", "document"], ["block", "block"]]);
     shelf.destroy();
     store.dispose();
 });
