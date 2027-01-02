@@ -2,7 +2,7 @@
   "name": "siyuan-plugin-card-tree",
   "author": "5kyfkr",
   "url": "https://github.com/5kyfkr/siyuan-plugin-card-tree",
-  "version": "1.2.4",
+  "version": "1.2.5",
   "minAppVersion": "3.8.6",
   "disabledInPublish": true,
   "backends": [
@@ -16,8 +16,8 @@
     "zh_CN": "卡片文档树"
   },
   "description": {
-    "default": "Browse notebooks and child documents with a document tree, preview cards, custom bookmarks, color labels, a two-column layout, and responsive navigation.",
-    "zh_CN": "通过文档树与卡片浏览笔记本和子文档，支持正文摘要、层级导航、自定义书签、颜色标注、双列布局与移动端适配。"
+    "default": "Browse notebooks with a document tree, preview cards and custom bookmarks. Drag documents and blocks to a floating shelf to copy, move or reference them.",
+    "zh_CN": "通过文档树和卡片浏览笔记，支持正文摘要、自定义书签与颜色标注。可将文档和块拖入暂存架浮窗，批量复制、移动或插入块引用。"
   },
   "readme": {
     "default": "README.md",

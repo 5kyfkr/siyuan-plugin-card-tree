@@ -46,6 +46,48 @@ function tabFollowAPI() {
     };
 }
 
+test("document icon overrides stay in memory and reset with a full refresh or disposal", async () => {
+    const store = new CardTreeStore(fakeAPI());
+    await store.start();
+    const changes = [];
+    store.subscribe(change => changes.push(change));
+    const previews = store.previews;
+    const branch = store.branches.get("box:/");
+    const icons = new Map([["a", "1f34e"]]);
+    store.updateDocumentIcons(icons);
+    assert.equal(store.documentIcons.get("a"), "1f34e");
+    assert.deepEqual(changes, [{documentIcons: icons}]);
+    assert.equal(store.previews, previews);
+    assert.equal(store.branches.get("box:/"), branch);
+    assert.equal(store.settings().documentIcons, undefined);
+    store.updateDocumentIcons(new Map([["a", ""]]));
+    assert.equal(store.documentIcons.get("a"), "");
+    await store.refresh();
+    assert.equal(store.documentIcons.size, 0);
+    store.updateDocumentIcons(icons);
+    store.dispose();
+    assert.equal(store.documentIcons.size, 0);
+});
+
+test("a refresh replaces a pending notebook list without letting the old response update the tree", async () => {
+    const api = fakeAPI();
+    const first = Promise.withResolvers();
+    const second = Promise.withResolvers();
+    const requests = [first, second];
+    api.notebooks = () => requests.shift().promise;
+    const store = new CardTreeStore(api);
+    const start = store.start();
+    const refresh = store.refresh();
+    first.resolve([{id: "old", name: "旧笔记本"}]);
+    await start;
+    assert.equal(store.notebooks.length, 0);
+    const settings = store.loadReadableNotebooks();
+    second.resolve([{id: "box", name: "知识库"}]);
+    await refresh;
+    assert.deepEqual((await settings).map(item => item.id), ["box"]);
+    assert.equal(store.selection.notebookId, "box");
+});
+
 test("restoring an expanded locked notebook skips its documents and selects the first readable root", async () => {
     const api = fakeAPI();
     api.notebooks = async () => [

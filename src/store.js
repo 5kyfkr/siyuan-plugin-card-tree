@@ -40,6 +40,10 @@ export const TREE_SECTION_LABELS = {
     notebooks: "笔记本",
 };
 
+function isLockedNotebook(item) {
+    return item.locked || (item.encrypted && (item.closed || !item.unlocked || (item.state && item.state !== "Unlocked")));
+}
+
 function normalizeCalendarSettings(value) {
     return {
         enabled: value?.enabled !== false,
@@ -119,6 +123,21 @@ function normalizeRecentDocCount(value, fallback = DEFAULT_RECENT_DOC_COUNT) {
 
 const validBookmarkGroup = group => group?.id && typeof group.name === "string" && Array.isArray(group.docs);
 
+export function normalizeShelfItems(value) {
+    if (!Array.isArray(value)) return [];
+    const items = [];
+    const seen = new Set();
+    for (const item of value) {
+        const id = typeof item === "string" ? item : item?.id;
+        const kind = typeof item === "object" && item?.kind === "block" ? "block" :
+            typeof item === "object" && item?.kind === "doc" ? "doc" : "unknown";
+        if (typeof id !== "string" || !id || seen.has(id)) continue;
+        seen.add(id);
+        items.push({id, kind});
+    }
+    return items;
+}
+
 function withoutBookmark(group, blockId) {
     const next = {...group, docs: group.docs.filter(id => id !== blockId)};
     if (group.colors && Object.hasOwn(group.colors, blockId)) {
@@ -141,6 +160,7 @@ export class CardTreeStore {
         this.bookmarkGroups = Array.isArray(settings.bookmarkGroups)
             ? settings.bookmarkGroups.filter(validBookmarkGroup)
             : [];
+        this.shelfItems = normalizeShelfItems(settings.shelfItems);
         this.expandedBookmarkGroups = new Set(Array.isArray(settings.expandedBookmarkGroups)
             ? settings.expandedBookmarkGroups.filter(id => this.bookmarkGroup(id))
             : []);
@@ -166,6 +186,7 @@ export class CardTreeStore {
         this.branches = new Map();
         this.branchSortModes = new Map();
         this.documents = new Map();
+        this.documentIcons = new Map();
         this.branchRequests = new Map();
         this.expanded = new Set(Array.isArray(settings.expanded) ? settings.expanded : []);
         this.treeFocusRoot = null;
@@ -225,6 +246,7 @@ export class CardTreeStore {
         this.listeners = new Set();
         this.generation = 0;
         this.controller = new AbortController();
+        this.notebookRequest = null;
         this.restored = settings.selection;
         this.started = false;
         this.disposed = false;
@@ -254,6 +276,7 @@ export class CardTreeStore {
             treeSectionOrder: [...this.treeSectionOrder],
             treeSectionVisibility: {...this.treeSectionVisibility},
             bookmarkGroups: this.bookmarkGroups,
+            shelfItems: this.shelfItems.map(item => ({...item})),
             expandedBookmarkGroups: [...this.expandedBookmarkGroups],
             activeBookmarkGroupId: this.activeBookmarkGroupId,
             treeVisibility: {...this.treeVisibility},
@@ -292,21 +315,73 @@ export class CardTreeStore {
 
     save(bookmarksChanged = false) { this.persist(this.settings(), bookmarksChanged); }
 
+    addShelfItems(items) {
+        const existing = new Set(this.shelfItems.map(item => item.id));
+        const added = [];
+        for (const item of normalizeShelfItems(items)) {
+            if (existing.has(item.id)) continue;
+            existing.add(item.id);
+            added.push(item);
+        }
+        if (!added.length) return 0;
+        this.shelfItems = [...this.shelfItems, ...added];
+        this.save();
+        this.emit({shelf: true, shelfAdded: added});
+        return added.length;
+    }
+
+    removeShelfItems(ids) {
+        const remove = new Set(Array.isArray(ids) ? ids : [ids]);
+        const next = this.shelfItems.filter(item => !remove.has(item.id));
+        if (next.length === this.shelfItems.length) return 0;
+        const removed = this.shelfItems.length - next.length;
+        this.shelfItems = next;
+        this.save();
+        this.emit({shelf: true, shelfRemoved: remove});
+        return removed;
+    }
+
+    applySyncedShelfItems(value) {
+        const next = normalizeShelfItems(value);
+        if (JSON.stringify(next) === JSON.stringify(this.shelfItems)) return false;
+        this.shelfItems = next;
+        this.emit({shelf: true, shelfSync: true});
+        return true;
+    }
+
     setNotebooks(items) {
         // Only tree roots may include locked notebooks. Navigation, bookmarks and restoration use the readable list.
         this.notebookRoots = [];
         this.notebooks = [];
         this.closedNotebooks = [];
         for (const item of items) {
-            if (item.encrypted && (item.closed || !item.unlocked || (item.state && item.state !== "Unlocked"))) {
+            if (isLockedNotebook(item)) {
                 this.notebookRoots.push({id: item.id, name: item.name, locked: true});
             } else if (item.closed) {
                 this.closedNotebooks.push(item);
-            } else if (!item.closed) {
+            } else {
                 this.notebookRoots.push(item);
                 this.notebooks.push(item);
             }
         }
+    }
+
+    // Share only the pending read. Applying it to the tree belongs to start/refresh.
+    async loadNotebookList() {
+        const {signal} = this.controller;
+        if (this.notebookRequest?.signal === signal) return this.notebookRequest.promise;
+        const promise = this.api.notebooks(signal);
+        this.notebookRequest = {signal, promise};
+        try {
+            return await promise;
+        } finally {
+            if (this.notebookRequest?.signal === signal) this.notebookRequest = null;
+        }
+    }
+
+    async loadReadableNotebooks() {
+        const items = await this.loadNotebookList();
+        return items.filter(item => item?.id && !item.closed && !isLockedNotebook(item));
     }
 
     async start() {
@@ -317,7 +392,7 @@ export class CardTreeStore {
         const signal = this.controller.signal;
         const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
-            const notebooks = await this.api.notebooks(signal);
+            const notebooks = await this.loadNotebookList();
             if (signal.aborted || this.disposed) return;
             this.setNotebooks(notebooks);
             const notebook = this.notebooks.find(item => item.id === this.restored?.notebookId) || this.notebooks[0];
@@ -378,11 +453,22 @@ export class CardTreeStore {
         try {
             const docs = await request;
             if (this.disposed || signal.aborted || this.pinnedDocsRequest !== request) return;
+            this.pinnedDocsSupported = true;
             const previousPins = new Set(this.pinnedDocs.map(doc => doc.id));
             const pinsChanged = previousPins.size !== docs.length || docs.some((doc, index) =>
                 !previousPins.has(doc.id) || this.pinnedDocs[index]?.id !== doc.id);
+            const treeChanged = pinsChanged || docs.some((doc, index) =>
+                ["notebookId", "path", "title", "unavailable", "subFileCount", "icon"].some(key =>
+                    key === "icon"
+                        ? (this.documentIcons.get(doc.id) ?? doc.icon) !==
+                            (this.documentIcons.get(doc.id) ?? this.pinnedDocs[index]?.icon)
+                        : doc[key] !== this.pinnedDocs[index]?.[key]));
+            if (!treeChanged) {
+                // reloadDocInfo also follows an icon-only edit. Keep existing rows and event handlers.
+                docs.forEach((doc, index) => Object.assign(this.pinnedDocs[index], doc));
+                return;
+            }
             this.pinnedDocs = docs;
-            this.pinnedDocsSupported = true;
             this.emit({tree: true, pinsChanged});
         } catch {
             // Older SiYuan versions do not have the pinned documents endpoint.
@@ -864,6 +950,12 @@ export class CardTreeStore {
         const added = [...new Set(blockIds)].filter(id => id && !existing.has(id));
         if (added.length) this.updateBookmarkGroup(groupId, {docs: [...group.docs, ...added]});
         return added.length;
+    }
+
+    updateDocumentIcons(icons) {
+        // One override per document also covers independent snapshots and reads already in flight.
+        for (const [id, icon] of icons) this.documentIcons.set(id, icon);
+        this.emit({documentIcons: icons});
     }
 
     documentColor(id) {
@@ -1563,6 +1655,7 @@ export class CardTreeStore {
         this.branchSortModes.clear();
         this.branchRequests.clear();
         this.documents.clear();
+        this.documentIcons.clear();
         this.previews.clear();
         this.previewRequests.clear();
         this.previewQueue = [];
@@ -1572,7 +1665,7 @@ export class CardTreeStore {
         const sections = Promise.all([this.loadPinnedDocs(), this.loadRecentDocs()]);
         try {
             // Check access before trying to resolve the previous document or its siblings.
-            const items = await this.api.notebooks(signal);
+            const items = await this.loadNotebookList();
             if (signal.aborted || generation !== this.generation || this.disposed) return;
             const previous = this.notebooks;
             this.setNotebooks(items);
@@ -1639,6 +1732,7 @@ export class CardTreeStore {
         this.generation++;
         this.controller.abort();
         this.previewQueue = [];
+        this.documentIcons.clear();
         this.listeners.clear();
     }
 }

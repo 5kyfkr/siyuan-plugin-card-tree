@@ -3065,6 +3065,64 @@ test("bookmark preference changes synchronize bookmark views and leave document 
     }
 });
 
+test("cards collect across sort modes, with one icon before the calendar and no shelf embedded in the tree", async t => {
+    const entries = [doc("a", "/a.sy", "Alpha"), doc("b", "/b.sy", "Beta")];
+    const added = [], opened = [];
+    const {store, root, view} = mount(t, {"/": entries}, "tab", {
+        sort: "title", bookmarkGroups: [{id: "g", name: "Group", parentId: null, docs: []}], treeSections: {bookmarks: true},
+    }, {open: id => opened.push(id), addShelfItems: items => added.push(items)});
+    await store.start();
+    const tray = root.querySelector(".ct-shelf-toggle");
+    assert.equal(root.querySelector(".ct-shelf"), null);
+    for (const width of [1200, 360, 1200]) {
+        view.updateLayout(width);
+        assert.equal(root.querySelectorAll(".ct-shelf-toggle").length, 1);
+        assert.equal(tray.nextElementSibling, view.calendarToggle);
+        assert.equal(tray.textContent, "");
+    }
+    const [first, second] = root.querySelectorAll(".ct-card-main");
+    assert.ok(first.draggable);
+    for (const card of [first, second]) card.dispatchEvent(new window.MouseEvent("click", {ctrlKey: true, bubbles: true}));
+    assert.equal(root.querySelectorAll("[data-collect-selected]").length, 2);
+    const values = new Map();
+    const transfer = {get types() { return [...values.keys()]; }, setData(k, v) { values.set(k, v); }, getData(k) { return values.get(k); }};
+    const send = (node, type) => {
+        const event = new window.Event(type, {bubbles: true, cancelable: true});
+        Object.defineProperty(event, "dataTransfer", {value: transfer});
+        node.dispatchEvent(event);
+    };
+    send(first, "dragstart");
+    send(tray, "drop");
+    assert.deepEqual(added, [[{id: "a", kind: "doc"}, {id: "b", kind: "doc"}]]);
+    send(root.querySelector("[data-bookmark-drop-group]"), "drop");
+    assert.deepEqual(store.bookmarkGroup("g").docs, ["a", "b"]);
+    assert.deepEqual(opened, []);
+    document.dispatchEvent(new window.KeyboardEvent("keydown", {key: "Escape"}));
+    assert.equal(root.querySelectorAll("[data-collect-selected]").length, 0);
+    store.addShelfItems(added[0]);
+    assert.equal(tray.textContent, "2");
+    store.removeShelfItems(["a", "b"]);
+    assert.equal(tray.querySelector(".ct-shelf-badge").hidden, true);
+});
+
+test("cancelling a long press clears the temporary targets and never adds a card", async t => {
+    const added = [];
+    const {store, view, root} = mount(t, {"/": [doc("a", "/a.sy", "Alpha")]}, "mobile", {sort: "title"},
+        {open() {}, addShelfItems: items => added.push(items)});
+    await store.start();
+    view.updateLayout(380);
+    const source = root.querySelector(".ct-card-main");
+    document.elementFromPoint = () => document.querySelector(".ct-shelf-targets [data-shelf-dropzone]");
+    touchPointer(source, "pointerdown", 40, 70, 7);
+    view.activateTouchReorder(view.touchReorder);
+    assert.ok(document.querySelector(".ct-shelf-targets [data-shelf-drop]"));
+    touchPointer(window, "pointercancel", 80, 30, 7);
+    assert.equal(document.querySelector(".ct-shelf-drag-ghost, .ct-shelf-targets, [data-shelf-drop]"), null);
+    assert.ok(source.draggable);
+    assert.equal(view.touchReorder, null);
+    assert.deepEqual(added, []);
+});
+
 test("touch dragging waits for a long press and leaves swipes to scrolling", async t => {
     const first = doc("a", "/a.sy", "First");
     const second = doc("b", "/b.sy", "Second");

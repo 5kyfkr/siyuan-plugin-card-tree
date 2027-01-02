@@ -8,6 +8,9 @@
     <style>
         html, body { margin: 0; height: 100%; }
         #app { height: 100%; }
+        .preview-overlay { position: fixed; inset: 0; z-index: 100; }
+        .preview-overlay .b3-dialog__container { position: relative; display: flex; flex-direction: column; resize: both; overflow: hidden; border: 1px solid var(--ct-border); border-radius: 10px; box-shadow: 0 12px 36px #0002; }
+        .preview-overlay .b3-dialog__body { flex: 1; flex-direction: column; }
         .b3-text-field, .b3-select { color: inherit; border: 0; border-radius: 6px; background: #eeede9; padding: 6px 8px; font-size: 12px; }
     </style>
 </head>

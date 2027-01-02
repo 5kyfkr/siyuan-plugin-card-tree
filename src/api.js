@@ -2,6 +2,7 @@ import {documentIdFromPath} from "./bookmark-input.js";
 import {childDocumentPath} from "./content.js";
 
 const FOLDER_ATTRIBUTE = "custom-nn-folder";
+const DIARY_API_MISSING = "日记接口不可用，请确认思源已升级到 3.8.7 或更高版本";
 
 function documentTime(value) {
     const stamp = /^(\d{4})(\d{2})(\d{2})(\d{2})(\d{2})(\d{2})$/.exec(value);
@@ -23,7 +24,7 @@ export class KernelAPI {
         this.fetcher = fetcher;
     }
 
-    async post(endpoint, body, signal, {timeoutMs = 20000} = {}) {
+    async post(endpoint, body, signal, {timeoutMs = 20000, notFoundMessage} = {}) {
         const controller = new AbortController();
         const abort = () => controller.abort(signal.reason);
         if (signal?.aborted) abort();
@@ -39,6 +40,7 @@ export class KernelAPI {
                 body: JSON.stringify(body),
                 signal: controller.signal,
             });
+            if (response.status === 404 && notFoundMessage) throw new Error(notFoundMessage);
             if (!response.ok) throw new Error(`请求失败（HTTP ${response.status}）`);
             const result = await response.json();
             if (result.code !== 0) throw new Error(result.msg || "文档暂不可读取，请刷新或检查笔记本是否已解锁");
@@ -184,6 +186,12 @@ export class KernelAPI {
         return this.post("/api/block/getBlockInfo", notebook ? {id, notebook} : {id}, signal);
     }
 
+    async refText(id, signal) {
+        const text = await this.post("/api/block/getRefText", {id}, signal);
+        if (typeof text !== "string" || !text) throw new Error("无法读取引用锚文本，请刷新后重试");
+        return text;
+    }
+
     async docInfo(id, notebook, signal) {
         const doc = await this.post("/api/block/getDocInfo", {id, notebook}, signal);
         if (!doc) return null;
@@ -208,11 +216,13 @@ export class KernelAPI {
     async createDailyNote(notebook, date, app = "", signal) {
         const body = {notebook, date};
         if (app) body.app = app;
-        return this.post("/api/filetree/createDailyNote", body, signal);
+        return this.post("/api/filetree/createDailyNote", body, signal, {notFoundMessage: DIARY_API_MISSING});
     }
 
     async dailyNoteInfo(notebook, date, signal) {
-        return this.post("/api/filetree/getDailyNoteInfo", {notebook, date}, signal);
+        const info = await this.post("/api/filetree/getDailyNoteInfo", {notebook, date}, signal, {notFoundMessage: DIARY_API_MISSING});
+        if (typeof info?.existed !== "boolean" || (info.existed && !info.id)) throw new Error("日记查询结果异常，请重试");
+        return info;
     }
 
     async blockFold(id, signal) {
@@ -239,5 +249,33 @@ export class KernelAPI {
     async removeDoc(notebook, path, signal) {
         // A deletion guard can pause the request while the user chooses what to keep.
         return this.post("/api/filetree/removeDoc", {notebook, path}, signal, {timeoutMs: 0});
+    }
+
+    async moveDocsByID(id, toID, signal) {
+        return this.post("/api/filetree/moveDocsByID", {fromIDs: [id], toID}, signal, {timeoutMs: 0});
+    }
+
+    async duplicateDoc(id, includeChildren, signal) {
+        return this.post(includeChildren ? "/api/filetree/duplicateDocTree" : "/api/filetree/duplicateDoc", {id}, signal, {
+            timeoutMs: 0, notFoundMessage: "此版本的思源不支持复制文档树，请升级后重试",
+        });
+    }
+
+    async blockDOMs(ids, signal) {
+        return this.post("/api/block/getBlockDOMs", {ids}, signal);
+    }
+
+    async tailBlock(id, signal) {
+        const tail = await this.post("/api/block/getTailChildBlocks", {id, n: 1}, signal);
+        if (!Array.isArray(tail) || tail.length && !tail[0]?.id) throw new Error("无法定位目标文档末尾");
+        return tail[0]?.id;
+    }
+
+    async appendBlock(data, parentID, signal, dataType = "markdown") {
+        return this.post("/api/block/appendBlock", {dataType, data, parentID}, signal);
+    }
+
+    async moveBlock(id, parentID, signal, previousID) {
+        return this.post("/api/block/moveBlock", {id, parentID, previousID}, signal);
     }
 }

@@ -54,25 +54,17 @@ export class DiaryService {
         this.cache = new Map();
     }
 
-    settings() {
-        const value = this.getSettings?.() || {};
+    notebookPreference() {
         return {
-            notebookId: typeof value.notebookId === "string" ? value.notebookId : "",
+            configured: this.getSettings().notebookId,
+            lastUsed: globalThis.window?.siyuan?.storage?.["local-dailynoteid"],
         };
     }
 
-    notebookId() {
-        const configured = this.settings().notebookId;
-        const notebooks = this.getNotebooks?.() || [];
-        if (configured && notebooks.some(item => item.id === configured)) return configured;
-        return notebooks.find(item => item.name === "记录")?.id || notebooks.find(item => !item.locked)?.id || configured;
-    }
-
-    readableNotebookIds() {
-        const ids = (this.getNotebooks?.() || [])
-            .filter(item => item?.id && !item.locked && !item.closed)
-            .map(item => item.id);
-        return [...new Set(ids)].sort();
+    notebookId(notebooks, {configured, lastUsed} = this.notebookPreference()) {
+        if (configured) return notebooks.some(item => item.id === configured) ? configured : "";
+        if (lastUsed && notebooks.some(item => item.id === lastUsed)) return lastUsed;
+        return notebooks.length === 1 ? notebooks[0].id : "";
     }
 
     async queryDocuments(sql, signal) {
@@ -94,28 +86,28 @@ export class DiaryService {
         };
     }
 
-    async loadMonth(date, {signal, force = false} = {}) {
+    async loadMonth(date, {signal, force, notebook, activityNotebooks}) {
         const current = date instanceof Date ? date : new Date(date);
-        const notebook = this.notebookId();
-        const activityNotebooks = this.readableNotebookIds();
         const key = `${notebook}|${activityNotebooks.join(",")}|${monthKey(current)}`;
         if (!force && this.cache.has(key)) return this.cache.get(key);
-        if (!notebook || !activityNotebooks.length) {
+        if (!activityNotebooks.length) {
             return {existing: new Set(), documents: new Map(), activity: new Map(), activityDocuments: new Map()};
         }
         const documents = new Map();
-        const days = [];
-        const cursor = new Date(current.getFullYear(), current.getMonth(), 1);
-        while (cursor.getMonth() === current.getMonth()) {
-            days.push(new Date(cursor));
-            cursor.setDate(cursor.getDate() + 1);
+        if (notebook) {
+            const days = [];
+            const cursor = new Date(current.getFullYear(), current.getMonth(), 1);
+            while (cursor.getMonth() === current.getMonth()) {
+                days.push(new Date(cursor));
+                cursor.setDate(cursor.getDate() + 1);
+            }
+            const infos = await Promise.all(days.map(day => this.api.dailyNoteInfo(notebook, dateKey(day), signal)));
+            infos.forEach((info, index) => {
+                const doc = this.dailyNoteDocument(info, notebook);
+                if (doc) documents.set(dateKey(days[index]), doc);
+            });
         }
-        const infos = await Promise.all(days.map(day => this.api.dailyNoteInfo(notebook, dateKey(day), signal)));
-        infos.forEach((info, index) => {
-            const doc = this.dailyNoteDocument(info, notebook);
-            if (doc) documents.set(dateKey(days[index]), doc);
-        });
-        const activity = await this.activityDocumentsForDateRange(current, signal);
+        const activity = await this.activityDocumentsForDateRange(current, activityNotebooks, signal);
         const result = {
             existing: new Set(documents.keys()),
             documents,
@@ -134,7 +126,10 @@ export class DiaryService {
         return result;
     }
 
-    async loadRange(start, end, {signal, force = false} = {}) {
+    async loadRange(start, end, {signal, force = false, mode = "diary"} = {}) {
+        const notebooks = await this.getNotebooks();
+        const notebook = mode === "activity" ? "" : this.notebookId(notebooks);
+        const activityNotebooks = notebooks.map(item => item.id).sort();
         const first = start instanceof Date ? start : new Date(start);
         const last = end instanceof Date ? end : new Date(end);
         const months = [];
@@ -144,7 +139,7 @@ export class DiaryService {
             months.push(new Date(cursor));
             cursor.setMonth(cursor.getMonth() + 1);
         }
-        const results = await Promise.all(months.map(month => this.loadMonth(month, {signal, force})));
+        const results = await Promise.all(months.map(month => this.loadMonth(month, {signal, force, notebook, activityNotebooks})));
         const existing = new Set();
         const documents = new Map();
         const activity = new Map();
@@ -168,8 +163,7 @@ export class DiaryService {
         return {existing, documents, activity, activityDocuments};
     }
 
-    async activityDocumentsForDateRange(date, signal) {
-        const notebooks = this.readableNotebookIds();
+    async activityDocumentsForDateRange(date, notebooks, signal) {
         if (!notebooks.length) return [];
         const {start, end} = monthRange(date);
         const boxes = notebooks.map(id => `'${escapeSql(id)}'`).join(",");
@@ -178,31 +172,35 @@ export class DiaryService {
 
     async activityDocuments(date, signal) {
         const current = date instanceof Date ? date : new Date(date);
-        const all = await this.activityDocumentsForDateRange(current, signal);
+        const notebooks = await this.getNotebooks();
+        const all = await this.activityDocumentsForDateRange(current, notebooks.map(item => item.id), signal);
         const key = dateKey(current);
         return all.filter(doc => dateKeyFromTimestamp(doc.mtime) === key || dateKeyFromTimestamp(doc.ctime) === key);
-    }
-
-    async findDiary(date, signal) {
-        const current = date instanceof Date ? date : new Date(date);
-        const notebook = this.notebookId();
-        if (!notebook) return null;
-        const info = await this.api.dailyNoteInfo(notebook, dateKey(current), signal);
-        return this.dailyNoteDocument(info, notebook);
     }
 
     async createDiary(date, signal) {
         const current = date instanceof Date ? date : new Date(date);
         const key = dateKey(current);
-        const existing = await this.findDiary(current, signal);
-        if (existing) return existing;
-        const notebook = this.notebookId();
-        if (!notebook) throw new Error("请先打开一个可用的日记笔记本");
-        const created = await this.api.createDailyNote(notebook, key, this.getAppId?.() || "", signal);
-        let id = typeof created === "string" ? created : created?.id || "";
-        this.invalidate();
+        const preference = this.notebookPreference();
+        const notebooks = await this.getNotebooks();
+        const notebook = this.notebookId(notebooks, preference);
+        if (!notebook) {
+            if (preference.configured) throw new Error("已选日记笔记本不可用，请打开、解锁或在插件设置中重新选择");
+            if (!notebooks.length) throw new Error("请先打开或解锁笔记本");
+            throw new Error("请先在卡片文档树设置中选择日记笔记本");
+        }
         const info = await this.api.dailyNoteInfo(notebook, key, signal);
-        const document = this.dailyNoteDocument(info, notebook) || (id ? {
+        const existing = this.dailyNoteDocument(info, notebook);
+        // Only a new entry needs a fresh access check after the asynchronous lookup.
+        const available = existing ? notebooks : await this.getNotebooks();
+        signal?.throwIfAborted();
+        if (this.notebookId(available) !== notebook) throw new Error("日记笔记本已更改，请重试");
+        if (existing) return existing;
+        const created = await this.api.createDailyNote(notebook, key, this.getAppId?.() || "", signal);
+        const id = typeof created === "string" ? created : created?.id || "";
+        this.invalidate();
+        const createdInfo = await this.api.dailyNoteInfo(notebook, key, signal);
+        const document = this.dailyNoteDocument(createdInfo, notebook) || (id ? {
             id, notebookId: notebook, path: "", title: key, name: key, subFileCount: 0,
         } : null);
         if (!document) throw new Error("日记已创建，但暂时无法定位文档");

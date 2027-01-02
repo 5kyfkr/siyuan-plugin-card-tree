@@ -1,12 +1,14 @@
 import {Plugin, Setting, Dialog, Menu, confirm, getActiveEditor, getActiveTab, getAllEditor, getAllTabs, getFrontend, openDocTreeMenu, openEmoji, openInputDialog, openMobileFileById, openTab, showMessage} from "siyuan";
 import {KernelAPI} from "./api.js";
 import {DiaryService} from "./diary-service.js";
-import {CardTreeStore, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, LOCATE_MODE_LABELS, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
+import {CardTreeStore, normalizeShelfItems, CARD_TITLE_LINES, MIN_CARD_HEIGHT, MAX_CARD_HEIGHT, MIN_FONT_SIZE, MAX_FONT_SIZE, MIN_TREE_ROW_SPACING, MAX_TREE_ROW_SPACING, MIN_CARD_ENTRY_DEPTH, MAX_CARD_ENTRY_DEPTH, LOCATE_MODE_LABELS, RECENT_DOC_LABELS, DEFAULT_RECENT_DOC_COUNT, MAX_RECENT_DOC_COUNT, TREE_SECTION_ORDER, TREE_SECTION_LABELS} from "./store.js";
 import {CardTreeView} from "./view.js";
 import {PLUGIN_ICON, PLUGIN_ICON_SYMBOL} from "./plugin-icon.js";
 import {nativeTreeMenuDocument, nativeTreeSelection, requestNotebookUnlock} from "./native-tree.js";
 import {NativeTreeHoverPreview} from "./hover-preview.js";
 import {documentTabTarget, documentTabTargets} from "./tab-bookmarks.js";
+import {ShelfDialog} from "./shelf-dialog.js";
+import {executeShelfOperation, resolveShelfItems} from "./shelf-ops.js";
 
 const TAB_TYPE = "card-workspace";
 const DOCK_TYPE = "child-cards";
@@ -30,6 +32,32 @@ const TREE_SORT_GROUPS = [
     [["customSort", 6, "自定义排序"]],
 ];
 
+function applyDocumentIcons(store, transactions) {
+    if (!Array.isArray(transactions)) return false;
+    const icons = new Map();
+    let iconsOnly = true;
+    for (const transaction of transactions) {
+        if (!Array.isArray(transaction?.doOperations)) continue;
+        for (const op of transaction.doOperations) {
+            const attrs = op?.data;
+            if (op?.action !== "updateAttrs" || !op.id || op.id !== op.rootID ||
+                !attrs?.old || typeof attrs.old !== "object" || Array.isArray(attrs.old) ||
+                !attrs?.new || typeof attrs.new !== "object" || Array.isArray(attrs.new) ||
+                (attrs.new.icon != null && typeof attrs.new.icon !== "string") || attrs.old.icon === attrs.new.icon) {
+                iconsOnly = false;
+                continue;
+            }
+            // SiYuan omits icon from the new attributes when the user removes it.
+            icons.set(op.id, attrs.new.icon || "");
+            if (Object.keys({...attrs.old, ...attrs.new}).some(key =>
+                key !== "icon" && attrs.old[key] !== attrs.new[key])) iconsOnly = false;
+        }
+    }
+    if (!icons.size) return false;
+    store.updateDocumentIcons(icons);
+    return iconsOnly;
+}
+
 export default class CardTreePlugin extends Plugin {
     async onload() {
         this.views = new Map();
@@ -38,6 +66,9 @@ export default class CardTreePlugin extends Plugin {
         this.followTabTimer = null;
         this.storeStartPromise = null;
         this.pendingSettings = null;
+        this.shelfDialog = null;
+        this.shelfEdits = new Map();
+        this.shelfTasks = new AbortController();
         this.pendingBookmarkSave = false;
         this.writeQueue = Promise.resolve();
         this.frontend = getFrontend();
@@ -50,7 +81,7 @@ export default class CardTreePlugin extends Plugin {
         this.store = new CardTreeStore(new KernelAPI(), settings, (data, bookmarksChanged) => this.scheduleSave(data, bookmarksChanged));
         this.calendarDirty = {visible: false, lastMode: false, week: false, notebookId: false};
         this.calendarLocalVersions = {visible: 0, lastMode: 0, week: 0, notebookId: 0};
-        this.unsubscribeCalendarSync = this.store.subscribe(change => {
+        this.unsubscribeSettingsSync = this.store.subscribe(change => {
             if (change.calendarSync) return;
             const mark = field => {
                 this.calendarDirty[field] = true;
@@ -60,8 +91,10 @@ export default class CardTreePlugin extends Plugin {
             if (change.calendarMode) mark("lastMode");
             if (change.calendarView) mark("week");
             if (change.diarySettings) mark("notebookId");
+            if (change.shelfAdded) for (const item of change.shelfAdded) this.shelfEdits.set(item.id, item);
+            if (change.shelfRemoved) for (const id of change.shelfRemoved) this.shelfEdits.set(id, null);
         });
-        this.diaryService = new DiaryService(this.store.api, () => this.store.diary, () => this.store.notebooks,
+        this.diaryService = new DiaryService(this.store.api, () => this.store.diary, () => this.store.loadReadableNotebooks(),
             () => this.app?.appId || window.siyuan?.app?.appId || window.siyuan?.config?.appId || "");
         this.hoverPreview = new NativeTreeHoverPreview(this.store.api, this.eventBus);
         this.hoverPreview.setEnabled(!this.mobile && this.store.hoverPreviewEnabled);
@@ -100,29 +133,8 @@ export default class CardTreePlugin extends Plugin {
         });
         this.setting.addItem({
             title: "日记笔记本",
-            description: "选择用于调用思源日记功能的笔记本。日记路径、模板和日期属性跟随该笔记本在思源中的日记设置。",
-            createActionElement: () => {
-                const select = document.createElement("select");
-                select.className = "b3-select";
-                select.setAttribute("aria-label", "日记笔记本");
-                const notebooks = this.store.notebooks.filter(item => !item.locked);
-                if (!notebooks.length) {
-                    const option = document.createElement("option");
-                    option.value = "";
-                    option.textContent = "暂无可用笔记本";
-                    select.append(option);
-                } else {
-                    for (const notebook of notebooks) {
-                        const option = document.createElement("option");
-                        option.value = notebook.id;
-                        option.textContent = notebook.name;
-                        select.append(option);
-                    }
-                }
-                select.value = this.store.diary.notebookId || this.store.notebooks.find(item => item.name === "记录")?.id || notebooks[0]?.id || "";
-                select.addEventListener("change", () => this.store.setDiarySettings({notebookId: select.value}));
-                return select;
-            },
+            description: "未指定时优先使用思源上次写日记的笔记本，其次使用唯一可用的笔记本。日记路径、模板和日期属性跟随思源设置。",
+            createActionElement: () => this.createDiaryNotebookSetting(),
         });
         addSwitch("文档树悬停内容预览", "在原生文档信息提示中显示正文摘要和首张本地图片。默认开启，仅桌面鼠标悬停生效。",
             () => this.store.hoverPreviewEnabled, enabled => {
@@ -412,10 +424,12 @@ export default class CardTreePlugin extends Plugin {
             if (this.disposed) return;
             const cmd = event.detail?.cmd;
             if (NOTEBOOK_COMMANDS.has(cmd)) return this.onSync();
+            const data = event.detail?.data;
+            // The store outlives the last view. Mixed transactions still need the preview refresh below.
+            if (cmd === "transactions" && applyDocumentIcons(this.store, data)) return;
             if (cmd === "transactions" || TREE_COMMANDS.has(cmd)) this.hoverPreview.invalidate();
             if (DIARY_TREE_COMMANDS.has(cmd)) this.refreshDiaryViews({force: true});
-            if (!this.views.size) return;
-            const data = event.detail?.data;
+            if (!this.views.size && !this.shelfDialog) return;
             if (cmd === "docSortModeChanged" || cmd === "filetreeSortChanged" || cmd === "sort") {
                 // Manual reordering reports the parent directory; sort modes report a document path.
                 const path = data?.parentPath || data?.path || "/";
@@ -434,6 +448,8 @@ export default class CardTreePlugin extends Plugin {
         };
         this.onSync = () => {
             this.hoverPreview.invalidate();
+            this.shelfDialog?.choose(null);
+            this.shelfDialog?.render();
             // The shared store survives closing the last view, including the mobile workspace.
             if (this.store.started || this.views.size) this.scheduleRefresh();
         };
@@ -457,7 +473,7 @@ export default class CardTreePlugin extends Plugin {
             return this.onDataChanged();
         };
         this.eventBus.on("sync-end", this.onSyncEnd);
-        this.onWindowFocus = () => { if (this.views.size) void this.onDataChanged(); };
+        this.onWindowFocus = () => { if (this.views.size || this.shelfDialog) void this.onDataChanged(); };
         window.addEventListener("focus", this.onWindowFocus);
         this.eventBus.on("opened-notebook", this.onSync);
         this.eventBus.on("closed-notebook", this.onSync);
@@ -472,7 +488,7 @@ export default class CardTreePlugin extends Plugin {
         this.onCommonMenuOpen = ({detail} = {}) => {
             if (detail?.name !== "tab") return;
             try {
-                this.addTabBookmarkMenu(detail.menu, this.lastTabContextHeader);
+                this.addTabMenuItems(detail.menu, this.lastTabContextHeader);
             } catch (error) {
                 console.warn("[card-tree] Could not extend the tab menu", error);
             }
@@ -480,7 +496,7 @@ export default class CardTreePlugin extends Plugin {
         this.eventBus.on("common-menu-open", this.onCommonMenuOpen);
     }
 
-    addTabBookmarkMenu(menuElement, header) {
+    addTabMenuItems(menuElement, header) {
         if (this.disposed || !menuElement) return;
         const menu = window.siyuan?.menus?.menu;
         if (!menu?.element || menu.element !== menuElement || typeof menu.addItem !== "function") return;
@@ -526,6 +542,14 @@ export default class CardTreePlugin extends Plugin {
             icon: "iconBookmark",
             submenu: makeTargets(all, "all"),
         });
+        if (current) {
+            menu.addItem({
+                id: "card-tree-tab-shelf",
+                label: "添加到暂存架",
+                icon: "iconInbox",
+                click: () => this.addShelfItems([current], {asDocuments: true}),
+            });
+        }
     }
 
     async addTabDocumentsToBookmark(groupId, documents) {
@@ -540,6 +564,144 @@ export default class CardTreePlugin extends Plugin {
             showMessage(added ? `已添加 ${added} 篇文档到书签组` : "这些文档已在此书签组中", 2500, "info");
         } catch (error) {
             if (!this.disposed) showMessage("添加到插件书签失败：" + error.message, 4000, "error");
+        }
+    }
+
+    async addShelfItems(items, {asDocuments = false} = {}) {
+        try {
+            await this.storeStartPromise;
+            if (this.disposed) return;
+            // The tab menu also works before any card tree view has started.
+            const notebooks = this.store.started ? this.store.notebooks : await this.store.loadReadableNotebooks();
+            const resolved = await resolveShelfItems(this.store.api, items, this.shelfTasks.signal, notebooks);
+            const valid = resolved.filter(item => !item.unavailable);
+            if (!valid.length) throw new Error("内容不可用，请检查笔记本是否已解锁");
+            // A lazy editor tab can identify a focused block instead of the document root.
+            const added = this.store.addShelfItems(asDocuments ? valid.map(item => ({id: item.info.rootID, kind: "doc"})) : valid);
+            const skipped = resolved.length - valid.length;
+            const message = added ? `已添加 ${added} 项到暂存架` : "这些内容已在暂存架中";
+            showMessage(message + (skipped ? `，跳过 ${skipped} 项不可读内容` : ""), 2500, "info");
+        } catch (error) {
+            if (!this.disposed) showMessage("添加到暂存架失败：" + error.message, 4000, "error");
+        }
+    }
+
+    toggleShelf(open) {
+        if (this.disposed) return;
+        const visible = open ?? !this.shelfDialog?.visible;
+        if (this.shelfDialog) {
+            if (!visible) {
+                // Hiding the shelf also dismisses an operation menu or confirmation
+                // that is anchored to its contents.
+                this.shelfPrompt?.abort();
+                this.shelfPrompt = null;
+                this.shelfMenu?.close();
+            }
+            // An explicit open comes from drag hover and reveals the full panel.
+            if (open === true) this.shelfDialog.expand();
+            else this.shelfDialog.setVisible(visible);
+            this.shelfDialog.sync();
+            return;
+        }
+        if (!visible) return;
+        const syncToggles = () => {
+            for (const view of this.views.values()) view.syncShelfToggle();
+        };
+        this.shelfDialog = new ShelfDialog(Dialog, this.store, {
+            ready: this.storeStartPromise,
+            mobile: this.mobile,
+            onVisibilityChange: syncToggles,
+            current: () => this.currentBookmarkDocumentId(),
+            add: items => this.addShelfItems(items),
+            place: (...args) => this.requestShelfPlacement(...args),
+            menu: (...args) => this.openShelfMenu(...args),
+            bookmark: (group, ids) => this.store.addBookmarks(group, ids),
+            editorId: node => getAllEditor?.()?.find(editor => editor?.protyle?.wysiwyg?.element === node)?.protyle.block?.rootID,
+            busy: () => this.shelfBusy || Boolean(this.shelfPrompt),
+            closed: () => {
+                this.shelfDialog = null;
+                this.shelfPrompt?.abort();
+                this.shelfPrompt = null;
+                this.shelfMenu?.close();
+                syncToggles();
+            },
+        });
+        syncToggles();
+    }
+
+    openShelfMenu(items, targetId, position) {
+        if (!items.length || !targetId || this.disposed || this.shelfBusy || this.shelfPrompt) return;
+        this.shelfMenu?.close();
+        const menu = this.shelfMenu = new Menu("card-tree-shelf-actions", () => {
+            if (this.shelfMenu === menu) this.shelfMenu = null;
+        }, true);
+        for (const [operation, label, icon] of [
+            ["copy", "复制到这里", "iconCopy"], ["move", "移动到这里", "iconMove"], ["ref", "插入块引用", "iconLink"],
+        ]) {
+            menu.addItem({label, icon, click: () => this.requestShelfPlacement(items, targetId, operation)});
+        }
+        menu.open(position);
+    }
+
+    async requestShelfPlacement(items, targetId, operation) {
+        if (this.disposed || this.shelfBusy || this.shelfPrompt || !items.length || !targetId) return;
+        const move = operation === "move";
+        const docs = items.filter(item => item.kind !== "block");
+        const place = (includeChildren = false) => this.placeShelfItems(items, targetId, operation, includeChildren);
+        if (!move && (operation !== "copy" || !docs.length)) return place();
+        const api = this.store.api;
+        const {signal} = this.shelfPrompt = new AbortController();
+        this.shelfDialog?.sync();
+        const [target, metadata] = await Promise.all([
+            api.blockInfo(targetId, signal).catch(() => null),
+            move ? null : api.docsInfo(docs.map(item => item.id), signal).catch(() => null),
+        ]);
+        const finish = callback => {
+            if (signal.aborted || this.shelfPrompt?.signal !== signal) return;
+            this.shelfPrompt = null;
+            this.shelfDialog?.sync();
+            if (!this.disposed && this.shelfDialog) return callback?.();
+        };
+        if (signal.aborted || this.disposed || !this.shelfDialog) return;
+        if (!target || target.rootID !== targetId) return finish(() => showMessage("请选择可读取的目标文档", 3000, "error"));
+        if (!move && docs.every(item => metadata?.get(item.id)?.subFileCount === 0)) return finish(place);
+        const text = document.createElement("span");
+        text.textContent = "将 " + items.length + " 项放到「" + (target.rootTitle || "未命名文档") + "」。" +
+            (move ? "原位置将不再保留，文档会连同子文档一起移动，块追加到正文末尾。" : "文档将成为目标的子文档，块追加到正文末尾。");
+        const prompt = confirm(move ? "确认移动" : "复制文档", text.innerHTML, () => finish(place), () => finish(), false,
+            move ? undefined : {label: "同时复制子文档", callback: () => finish(() => place(true))}, move ? "移动" : "不含子文档");
+        signal.addEventListener("abort", () => prompt?.destroy?.(), {once: true});
+    }
+
+    async placeShelfItems(items, targetId, operation, includeChildren = false) {
+        if (this.disposed || this.shelfBusy) return;
+        this.shelfBusy = true;
+        this.shelfDialog?.sync();
+        let completed = [];
+        let refresh = false;
+        try {
+            if (window.siyuan?.config?.readonly) throw new Error("当前工作空间为只读模式");
+            const notebooks = await this.store.loadReadableNotebooks();
+            const current = new Set(this.store.shelfItems.map(item => item.id));
+            if (items.some(item => !current.has(item.id))) throw new Error("暂存内容已变化，请重新选择");
+            completed = await executeShelfOperation({
+                api: this.store.api, items, targetId, operation, notebooks, includeChildren, signal: this.shelfTasks.signal,
+            });
+            refresh = true;
+            const label = {copy: "已复制", move: "已移动", ref: "已插入块引用"}[operation];
+            if (!this.disposed) showMessage(label + " " + completed.length + " 项", 2500, "info");
+        } catch (error) {
+            completed = error.completed || [];
+            refresh = Boolean(error.completed);
+            const prefix = completed.length ? `已完成 ${completed.length} 项，后续操作失败：` : "暂存架操作失败：";
+            if (!this.disposed) showMessage(prefix + error.message, 6000, "error");
+        } finally {
+            this.shelfBusy = false;
+            if (!this.disposed) {
+                if (operation === "move" && completed.length) this.store.removeShelfItems(completed);
+                if (refresh) this.scheduleRefresh();
+                this.shelfDialog?.sync();
+            }
         }
     }
 
@@ -605,6 +767,53 @@ export default class CardTreePlugin extends Plugin {
         use.setAttributeNS("http://www.w3.org/1999/xlink", "xlink:href", icon);
     }
 
+    createDiaryNotebookSetting() {
+        const wrapper = document.createElement("div");
+        wrapper.className = "fn__flex";
+        const select = document.createElement("select");
+        select.className = "b3-select fn__flex-1";
+        select.setAttribute("aria-label", "日记笔记本");
+        select.addEventListener("change", () => {
+            if (select.value) this.store.setDiarySettings({notebookId: select.value});
+        });
+        const retry = document.createElement("button");
+        retry.type = "button";
+        retry.className = "b3-button b3-button--outline";
+        retry.textContent = "重试";
+        wrapper.append(select, retry);
+
+        const load = async () => {
+            retry.classList.add("fn__none");
+            select.title = "";
+            select.disabled = true;
+            select.replaceChildren(new window.Option("正在读取笔记本…", ""));
+            try {
+                const notebooks = await this.store.loadReadableNotebooks();
+                const selected = this.diaryService.notebookId(notebooks);
+                select.replaceChildren();
+                if (!selected) {
+                    let prompt = "请选择日记笔记本";
+                    if (!notebooks.length) prompt = "请先打开或解锁笔记本";
+                    else if (this.store.diary.notebookId) prompt = "当前笔记本不可用，请重新选择";
+                    const placeholder = new window.Option(prompt, "");
+                    placeholder.disabled = true;
+                    select.append(placeholder);
+                }
+                for (const {name, id} of notebooks) select.append(new window.Option(name, id));
+                select.value = selected;
+                select.disabled = !notebooks.length;
+                retry.classList.toggle("fn__none", Boolean(notebooks.length));
+            } catch (error) {
+                select.replaceChildren(new window.Option("读取笔记本失败", ""));
+                select.title = error.message;
+                retry.classList.remove("fn__none");
+            }
+        };
+        retry.addEventListener("click", load);
+        load();
+        return wrapper;
+    }
+
     mount(root, host) {
         if (!root || this.disposed || this.views.has(root)) return;
         let view;
@@ -614,34 +823,28 @@ export default class CardTreePlugin extends Plugin {
                 if (!requestNotebookUnlock(id)) showMessage("请在思源原生文档树中解锁此笔记本", 3500, "info");
             },
             openBlock: (id, mainPane) => this.openBookmarkBlock(id, mainPane),
+            addShelfItems: items => this.addShelfItems(items),
+            shelfMenu: (...args) => this.openShelfMenu(...args),
+            toggleShelf: open => this.toggleShelf(open),
+            shelfVisible: () => this.shelfDialog?.visible,
             toggleCalendar: visible => this.store.setCalendarVisible(visible),
             calendarPrototype: this.store.calendar.enabled ? {
-                notebook: this.diaryService.notebookId(),
                 mode: this.store.calendar.lastMode,
                 week: this.store.calendar.week,
-                onLoad: ({start, end, force = false}) => this.diaryService.loadRange(start, end, {
-                    signal: this.store.controller.signal,
-                    force,
-                }),
+                onLoad: ({start, end, force, mode}) => {
+                    if (!this.store.calendar.visible) return;
+                    return this.diaryService.loadRange(start, end, {signal: this.store.controller.signal, force, mode});
+                },
                 onOpen: async (key, notebook, {created = false, doc} = {}) => {
-                    const date = new Date(key + "T12:00:00");
-                    let target = doc;
-                    let wasCreated = created;
-                    if (!created || !target?.id) {
-                        target = await this.diaryService.createDiary(date, this.store.controller.signal);
-                        wasCreated = Boolean(target?.id && target.id !== doc?.id);
-                        if (wasCreated) this.diaryService.invalidate();
-                    }
+                    const target = created && doc?.id ? doc :
+                        await this.diaryService.createDiary(new Date(key + "T12:00:00"), this.store.controller.signal);
                     if (!target?.id) throw new Error("无法定位该日期的日记文档");
                     this.openDocument(target.id);
+                    const wasCreated = created || target.id !== doc?.id;
                     if (wasCreated) this.scheduleRefresh();
                     return {doc: target, created: wasCreated};
                 },
-                onCreate: key => this.diaryService.createDiary(new Date(key + "T12:00:00"), this.store.controller.signal).then(async doc => {
-                    this.diaryService.invalidate();
-                    this.scheduleRefresh();
-                    return doc;
-                }),
+                onCreate: key => this.diaryService.createDiary(new Date(key + "T12:00:00"), this.store.controller.signal),
                 onActivitySelect: async key => {
                     const items = await this.diaryService.activityDocuments(new Date(key + "T12:00:00"), this.store.controller.signal);
                     this.store.setCalendarActivity(items, key);
@@ -652,7 +855,11 @@ export default class CardTreePlugin extends Plugin {
                     if (mode === "diary") this.store.clearCalendarActivity(true);
                 },
                 onViewChange: week => this.store.setCalendarWeek(week),
-                onError: error => showMessage("日历加载失败：" + error.message, 4000, "error"),
+                onError: error => {
+                    if (!this.disposed && this.store.calendar.visible && error.name !== "AbortError") {
+                        showMessage("日历加载失败：" + error.message, 4000, "error");
+                    }
+                },
             } : undefined,
             pickBookmarkIcon: typeof openEmoji === "function" ? (position, selectedCB) => openEmoji({
                 position, selectedCB,
@@ -688,7 +895,6 @@ export default class CardTreePlugin extends Plugin {
         Promise.resolve(this.storeStartPromise).then(() => {
             this.watchPinnedDocs();
             view.restoreBookmarkGroup();
-            view.refreshCalendar?.({force: true});
         });
     }
 
@@ -1131,6 +1337,7 @@ export default class CardTreePlugin extends Plugin {
             });
             const root = dialog.element.querySelector(".ct-dialog-root");
             this.workspaceDialog = dialog;
+            this.shelfDialog?.raise();
             this.mount(root, this.mobile ? "mobile" : "dialog");
             onReady?.(this.views.get(root));
             return;
@@ -1215,6 +1422,7 @@ export default class CardTreePlugin extends Plugin {
         this.refreshTimer = setTimeout(() => {
             if (!this.disposed) Promise.resolve(this.store.refresh()).then(() => {
                 this.watchPinnedDocs();
+                this.shelfDialog?.render();
                 this.refreshDiaryViews({force: true});
             });
         }, 500);
@@ -1286,6 +1494,7 @@ export default class CardTreePlugin extends Plugin {
             if (!this.pendingBookmarkSave && groups === this.store.bookmarkGroups) {
                 this.store.applySyncedBookmarkGroups(settings?.bookmarkGroups);
             }
+            if (!this.shelfEdits.size && Array.isArray(settings?.shelfItems)) this.store.applySyncedShelfItems(settings.shelfItems);
             this.applyRemoteCalendarSettings(settings);
         });
     }
@@ -1300,6 +1509,15 @@ export default class CardTreePlugin extends Plugin {
         this.pendingBookmarkSave = false;
         return this.queueSettingsTask(async () => {
             const latest = await this.loadData(SETTINGS_FILE);
+            // Merge only local additions/removals. Ordinary settings saves must preserve remote shelf edits.
+            const edits = new Map(this.shelfEdits);
+            const storedShelf = Array.isArray(latest?.shelfItems) ? latest.shelfItems : settings.shelfItems;
+            const shelf = new Map(normalizeShelfItems(storedShelf).map(item => [item.id, item]));
+            for (const [id, item] of edits) {
+                if (item) shelf.set(id, item);
+                else shelf.delete(id);
+            }
+            settings.shelfItems = [...shelf.values()];
             if (!bookmarksChanged) {
                 // A navigation or appearance save can be queued before a remote bookmark update.
                 if (Array.isArray(latest?.bookmarkGroups)) {
@@ -1315,6 +1533,10 @@ export default class CardTreePlugin extends Plugin {
             const response = await this.saveData(SETTINGS_FILE, settings);
             if (response?.code) throw new Error(response.msg || "保存插件数据失败");
             if (!this.disposed) this.applyRemoteCalendarSettings(settings);
+            for (const [id, item] of edits) {
+                if (this.shelfEdits.get(id) === item) this.shelfEdits.delete(id);
+            }
+            if (!this.disposed && !this.shelfEdits.size) this.store.applySyncedShelfItems(settings.shelfItems);
             for (const field of Object.keys(versions)) {
                 if (this.calendarLocalVersions[field] === versions[field]) this.calendarDirty[field] = false;
             }
@@ -1327,6 +1549,10 @@ export default class CardTreePlugin extends Plugin {
         this.treeSortMenu = null;
         this.hoverPreview?.destroy();
         this.workspaceDialog?.destroy();
+        this.shelfTasks?.abort();
+        this.shelfPrompt?.abort();
+        this.shelfMenu?.close();
+        this.shelfDialog?.destroy();
         clearTimeout(this.saveTimer);
         clearTimeout(this.refreshTimer);
         clearTimeout(this.treeSettingsTimer);
@@ -1360,8 +1586,8 @@ export default class CardTreePlugin extends Plugin {
         }
         this.views?.forEach(view => view.destroy());
         this.views?.clear();
-        this.unsubscribeCalendarSync?.();
-        this.unsubscribeCalendarSync = null;
+        this.unsubscribeSettingsSync?.();
+        this.unsubscribeSettingsSync = null;
         this.store?.dispose();
         await this.flushSettings();
     }

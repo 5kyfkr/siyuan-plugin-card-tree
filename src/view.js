@@ -1,4 +1,4 @@
-import {canDropBookmark, clipboardBookmarkId, draggedBookmarks} from "./bookmark-input.js";
+import {clipboardBookmarkId} from "./bookmark-input.js";
 import {CARD_GROUP_LABELS, dateCardGroup, isDateGrouping} from "./card-grouping.js";
 import {documentKey, documentUpdateTime, parentPath} from "./content.js";
 import {menuIcon} from "./menu-icons.js";
@@ -8,11 +8,10 @@ import {showCombinedMenu} from "./native-menu.js";
 import {overlayScrollbar} from "./scrollbar.js";
 import {BOOKMARK_COLORS, CUSTOM_TREE_SORT_MODE, RECENT_DOC_LABELS} from "./store.js";
 import {mountDailyCalendarPrototype} from "./calendar-prototype.js";
+import {ShelfDnd, canCollect, longPress, shelfTransferItems} from "./shelf-dnd.js";
 
 const COMPACT_WIDTH = 560; // Matches the narrow workspace container query.
 const CARD_PAGE_SIZE = 40;
-const TOUCH_DRAG_DELAY = 450;
-const TOUCH_DRAG_TOLERANCE = 8;
 const contextIcons = {
     "create-child": "file-plus", "open-folder-doc": "file-text",
     "open-notebook-document": "file-text",
@@ -170,6 +169,7 @@ export class CardTreeView {
                     <span class="ct-context-count" role="status" aria-live="polite"></span>
                 </div>
                 <button type="button" class="ct-button ct-locate-current" aria-label="定位当前文档" title="定位当前文档"><svg aria-hidden="true"><use href="#iconFocus"></use></svg></button>
+                <button type="button" class="ct-button ct-shelf-toggle" data-shelf-dropzone aria-label="显示暂存架" title="显示暂存架" aria-expanded="false">${menuIcon("tray")}<span class="ct-shelf-badge" aria-live="polite"></span></button>
                 <button type="button" class="ct-button ct-calendar-toggle" aria-label="打开日历" title="打开日历" aria-expanded="false">${menuIcon("calendar")}</button>
                 <button type="button" class="ct-button ct-density-toggle" aria-label="切换卡片密度" title="切换卡片密度" aria-pressed="false">${menuIcon("sliders-horizontal-regular")}</button>
                 <button type="button" class="ct-button ct-search-toggle" aria-label="筛选本层笔记" title="筛选本层笔记" aria-expanded="false"><svg aria-hidden="true"><use href="#iconSearch"></use></svg></button>
@@ -297,6 +297,27 @@ export class CardTreeView {
         this.calendarResultsGrid = root.querySelector(".ct-calendar-results-grid");
         this.calendarCardNodes = new Map();
         this.setupArkeSidebar();
+        this.shelfDnd = new ShelfDnd(root, {
+            itemsFor: source => this.dragItems(source),
+            groups: () => this.store.bookmarkGroups,
+            onHover: () => this.actions.toggleShelf?.(true),
+            onAdd: items => this.actions.addShelfItems?.(items),
+            onPlace: (...args) => this.actions.shelfMenu?.(...args),
+            onBookmark: (id, ids) => this.addToBookmarkGroup(id, ids),
+        });
+        const resetDrop = () => {
+            this.setBookmarkDropTarget(null);
+            if (!this.touchReorder) this.clearReorderDrag();
+        };
+        const signal = this.shelfDnd.lifecycle.signal;
+        document.addEventListener("dragend", resetDrop, {capture: true, signal});
+        window.addEventListener("blur", resetDrop, {signal});
+        root.addEventListener("pointerdown", event => {
+            const row = event.target.closest("[data-shelf-id]");
+            if (event.pointerType !== "touch" || !row || row.hasAttribute("data-reorder-parent") ||
+                event.target.closest(".ct-card-footer, .ct-tree-arrow, .ct-tree-menu, .ct-tree-create-child, a, input, select, textarea")) return;
+            this.beginTouchReorder(event, row.querySelector(".ct-card-main") || row, {});
+        }, {signal});
         this.treePane.addEventListener("click", event => {
             if (event.detail > 0 && event.target.closest(".ct-tree-row")) {
                 this.treePane.setAttribute("data-hover-paused", "");
@@ -323,7 +344,7 @@ export class CardTreeView {
                 onLoad: (...args) => calendarPrototype.onLoad?.(...args),
                 onOpen: (...args) => calendarPrototype.onOpen?.(...args),
                 onCreate: (...args) => calendarPrototype.onCreate?.(...args),
-                onActivitySelect: (...args) => calendarPrototype.onActivitySelect?.(...args),
+                onActivitySelect: (...args) => this.run(() => calendarPrototype.onActivitySelect?.(...args)),
                 onActivityClear: (...args) => calendarPrototype.onActivityClear?.(...args),
                 onModeChange: (...args) => calendarPrototype.onModeChange?.(...args),
                 onViewChange: (...args) => calendarPrototype.onViewChange?.(...args),
@@ -343,15 +364,13 @@ export class CardTreeView {
         this.grid = root.querySelector(".ct-grid");
         this.scroller = root.querySelector(".ct-card-scroll");
         this.moreCards = this.scroller.querySelector(".ct-more");
-        if (!this.mobile) {
-            for (const area of [this.bookmarkTree, this.scroller]) {
-                area.addEventListener("dragover", event => this.handleBookmarkDrop(event));
-                area.addEventListener("drop", event => this.handleBookmarkDrop(event));
-                area.addEventListener("dragleave", event => {
-                    if (this.bookmarkDropTarget && area.contains(this.bookmarkDropTarget) &&
-                        !this.bookmarkDropTarget.contains(event.relatedTarget)) this.setBookmarkDropTarget(null);
-                });
-            }
+        for (const area of [this.bookmarkTree, this.scroller]) {
+            area.addEventListener("dragover", event => this.handleBookmarkDrop(event));
+            area.addEventListener("drop", event => this.handleBookmarkDrop(event));
+            area.addEventListener("dragleave", event => {
+                if (this.bookmarkDropTarget && area.contains(this.bookmarkDropTarget) &&
+                    !this.bookmarkDropTarget.contains(event.relatedTarget)) this.setBookmarkDropTarget(null);
+            });
         }
         if (typeof IntersectionObserver !== "undefined") {
             this.pageObserver = new IntersectionObserver(([entry]) => {
@@ -467,6 +486,8 @@ export class CardTreeView {
         };
         this.onDocumentKeydown = event => {
             if (event.key === "Escape") {
+                this.clearCardSelection();
+                this.clearReorderDrag();
                 if (!this.bookmarkSubmenu.hidden && this.contextMenu.contains(event.target)) {
                     this.hideBookmarkSubmenu(true);
                     return;
@@ -495,6 +516,15 @@ export class CardTreeView {
             event.stopPropagation();
         };
         this.onRootClick = event => {
+            const card = event.target.closest(".ct-card[data-shelf-id]");
+            if (card && (event.ctrlKey || event.metaKey) && !event.target.closest(".ct-card-footer, .ct-card-menu")) {
+                event.stopPropagation();
+                event.preventDefault();
+                card.toggleAttribute("data-collect-selected");
+                card.querySelector(".ct-card-main").setAttribute("aria-pressed", String(card.hasAttribute("data-collect-selected")));
+                return;
+            }
+            if (card) this.clearCardSelection();
             if (!this.suppressClickUntil) return;
             if (Date.now() > this.suppressClickUntil) {
                 this.suppressClickUntil = 0;
@@ -509,16 +539,9 @@ export class CardTreeView {
             event.preventDefault();
             event.stopPropagation();
         };
-        this.onRootTouchMove = event => {
-            if (!this.touchReorder?.active) return;
-            if (event.cancelable) event.preventDefault();
-            const point = event.touches?.[0];
-            if (point) this.updateTouchReorderTarget(point.clientX, point.clientY);
-        };
         this.root.addEventListener("dragstart", this.onRootDragStart, true);
         this.root.addEventListener("click", this.onRootClick, true);
         this.root.addEventListener("contextmenu", this.onRootContextMenu, true);
-        this.root.addEventListener("touchmove", this.onRootTouchMove, {passive: false});
         document.addEventListener("click", this.onDocumentClick);
         document.addEventListener("keydown", this.onDocumentKeydown);
         this.root.querySelector(".ct-tree-toggle").addEventListener("click", () => {
@@ -542,6 +565,17 @@ export class CardTreeView {
         this.search.addEventListener("input", () => this.updateFilter());
         this.unsubscribe = store.subscribe(change => {
             if (change.cardScope && (change.cardScope === "bookmarks") !== Boolean(this.bookmarkGroupId)) return;
+            if (change.documentIcons) {
+                for (const label of this.root.querySelectorAll("[data-icon-document-id]")) {
+                    const value = change.documentIcons.get(label.dataset.iconDocumentId);
+                    if (value === undefined) continue;
+                    const previous = label.previousElementSibling;
+                    if (previous?.matches("svg, .ct-tree-icon")) previous.remove();
+                    const next = documentIcon({icon: value}, label.dataset.iconFallback);
+                    if (next) label.before(next);
+                }
+                return;
+            }
             if (change.readable) {
                 // Bookmark views keep their own cards and requests outside the shared branch cache.
                 this.cancelBookmarkNavigation();
@@ -566,6 +600,10 @@ export class CardTreeView {
                 this.layoutMasonryCards();
                 return;
             }
+            if (change.shelf) {
+                this.syncShelfToggle();
+                return;
+            }
             if (change.calendarSync) {
                 this.syncCalendarStateFromStore();
                 return;
@@ -585,7 +623,7 @@ export class CardTreeView {
                     if (mode === "diary") this.calendarPrototype.activitySelection = null;
                     this.calendarPrototype.render();
                     if (mode === "diary") this.store.clearCalendarActivity(true);
-                    else this.calendarPrototype.refresh({force: true});
+                    if (this.calendarVisible) this.calendarPrototype.refresh({force: true});
                 }
                 this.renderCalendarResults();
                 this.renderStatus();
@@ -798,6 +836,8 @@ export class CardTreeView {
         this.mobileParent = toolbar.querySelector(".ct-mobile-parent");
         this.up = toolbar.querySelector(".ct-up");
         this.searchToggle = toolbar.querySelector(".ct-search-toggle");
+        this.shelfToggle = toolbar.querySelector(".ct-shelf-toggle");
+        this.shelfBadge = toolbar.querySelector(".ct-shelf-badge");
         this.calendarToggle = toolbar.querySelector(".ct-calendar-toggle");
         this.syncCalendarTogglePlacement();
         this.mobileOptions = toolbar.querySelector(".ct-mobile-options");
@@ -849,6 +889,7 @@ export class CardTreeView {
         this.locateCurrent = toolbar.querySelector(".ct-locate-current");
         this.locateMobile = toolbar.querySelector(".ct-locate-current-mobile");
         this.moreToggle.addEventListener("click", () => this.setMoreOpen(this.mobileOptionsPanel.hidden));
+        this.shelfToggle.addEventListener("click", () => this.actions.toggleShelf?.());
         this.calendarToggle.addEventListener("click", () => this.actions.toggleCalendar?.(!this.calendarVisible));
         this.openCurrent = toolbar.querySelector(".ct-open-current");
         this.createDocument = toolbar.querySelector(".ct-create-document");
@@ -887,6 +928,17 @@ export class CardTreeView {
         });
         this.syncDensityControls();
         this.syncCalendarToggle();
+        this.syncShelfToggle();
+    }
+
+    syncShelfToggle() {
+        const open = Boolean(this.actions.shelfVisible?.());
+        const count = this.store.shelfItems.length;
+        this.shelfToggle.setAttribute("aria-expanded", String(open));
+        this.shelfToggle.title = open ? "隐藏暂存架" : "显示暂存架";
+        this.shelfToggle.setAttribute("aria-label", this.shelfToggle.title);
+        this.shelfBadge.hidden = !count;
+        this.shelfBadge.textContent = count ? String(count) : "";
     }
 
     syncCalendarToggle() {
@@ -900,18 +952,10 @@ export class CardTreeView {
     }
 
     syncCalendarTogglePlacement() {
-        const toggle = this.calendarToggle;
-        if (!toggle) return;
-        const mast = this.arkeMast;
-        const mastToggle = mast?.querySelector(".ct-arke-mast-toggle");
-        const inMast = this.root.dataset.host === "tab" && !this.narrowView && this.treeVisible && mastToggle;
-        if (inMast) {
-            if (toggle.parentElement !== mast) mastToggle.before(toggle);
-            return;
-        }
-        const toolbar = this.root.querySelector(".ct-toolbar");
-        if (toggle.parentElement !== toolbar) {
-            toolbar.querySelector(".ct-toolbar-title")?.before(toggle);
+        const mast = this.root.dataset.host === "tab" && !this.narrowView && this.treeVisible;
+        const anchor = mast ? this.arkeMast?.querySelector(".ct-arke-mast-toggle") : this.densityToggle;
+        if (anchor && this.calendarToggle.parentElement !== anchor.parentElement) {
+            anchor.before(this.shelfToggle, this.calendarToggle);
         }
     }
 
@@ -1567,6 +1611,19 @@ export class CardTreeView {
         this.actions.notice?.(added ? `已添加 ${added} 项书签` : "所选书签已在此组");
     }
 
+    clearCardSelection() {
+        for (const card of this.root.querySelectorAll("[data-collect-selected]")) {
+            card.removeAttribute("data-collect-selected");
+            card.querySelector(".ct-card-main").removeAttribute("aria-pressed");
+        }
+    }
+
+    dragItems(source) {
+        const nodes = source.hasAttribute("data-collect-selected")
+            ? [...this.root.querySelectorAll(".ct-card[data-collect-selected]")] : [source];
+        return nodes.map(node => ({id: node.dataset.shelfId, kind: node.dataset.shelfKind}));
+    }
+
     setBookmarkDropTarget(target) {
         if (target === this.bookmarkDropTarget) return;
         this.bookmarkDropTarget?.removeAttribute("data-bookmark-drop");
@@ -1579,6 +1636,7 @@ export class CardTreeView {
         node.draggable = true;
         node.dataset.reorderParent = parentId ?? "";
         node.addEventListener("dragstart", event => {
+            if (node.hasAttribute("data-collect-selected") && this.dragItems(node).length > 1) return;
             if (this.activePointerType === "touch" || this.touchReorder || !canMouseStart(event.target)) {
                 event.preventDefault();
                 return;
@@ -1592,7 +1650,7 @@ export class CardTreeView {
             if (event.pointerType === "touch") {
                 this.beginTouchReorder(event, node, {type, id, parentId, canTouchStart});
             } else if (this.touchReorder) {
-                this.endTouchReorder(this.touchReorder, null, true);
+                this.touchReorder.finish(true);
                 node.draggable = true;
             }
         });
@@ -1608,7 +1666,7 @@ export class CardTreeView {
 
     startReorderDrag(event, type, id, parentId, row) {
         if (!event.dataTransfer || !this.beginReorderDrag(type, id, parentId, row)) return;
-        event.dataTransfer.effectAllowed = "move";
+        event.dataTransfer.effectAllowed = row.dataset.shelfId ? "copyMove" : "move";
         try { event.dataTransfer.setData("application/x-card-tree-reorder", `${type}:${id}`); }
         catch { /* Some embedded webviews reject custom drag formats. */ }
     }
@@ -1675,80 +1733,46 @@ export class CardTreeView {
     }
 
     beginTouchReorder(event, node, config) {
-        if (event.isPrimary === false || (event.button != null && event.button !== 0)) return;
-        if (this.touchReorder) this.endTouchReorder(this.touchReorder, null, true);
+        if (event.isPrimary === false || event.button > 0 || config.canTouchStart?.(event.target) === false) return;
+        this.touchReorder?.finish(true);
         this.activePointerType = "touch";
-        node.draggable = false;
-        const gesture = {
-            pointerId: event.pointerId ?? 1,
-            source: node,
-            config,
-            startX: event.clientX,
-            startY: event.clientY,
-            lastX: event.clientX,
-            lastY: event.clientY,
-            active: false,
-            scrolling: false,
-            timer: null,
-            onMove: null,
-            onUp: null,
-            onCancel: null,
-        };
-        this.touchReorder = gesture;
-        if (config.canTouchStart?.(event.target) !== false) {
-            gesture.timer = window.setTimeout(() => this.activateTouchReorder(gesture), TOUCH_DRAG_DELAY);
-        }
-        gesture.onMove = moveEvent => this.moveTouchReorder(gesture, moveEvent);
-        gesture.onUp = upEvent => this.endTouchReorder(gesture, upEvent, false);
-        gesture.onCancel = cancelEvent => this.endTouchReorder(gesture, cancelEvent, true);
-        window.addEventListener("pointermove", gesture.onMove, {passive: false});
-        window.addEventListener("pointerup", gesture.onUp);
-        window.addEventListener("pointercancel", gesture.onCancel);
+        const source = node.closest("[data-shelf-id]") || node;
+        this.touchReorder = longPress(event, node, {
+            start: () => {
+                this.root.classList.add("ct-touch-dragging");
+                if (source.dataset.shelfId) this.shelfDnd.startTouch(source, this.narrowView || !this.treeVisible);
+                if (config.type && !(this.shelfDnd.items?.length > 1)) {
+                    this.beginReorderDrag(config.type, config.id, config.parentId, node);
+                }
+            },
+            move: (x, y) => this.updateTouchReorderTarget(x, y),
+            end: (gesture, cancelled, clientX, clientY) => {
+                this.touchReorder = null;
+                this.activePointerType = "";
+                if (gesture.active && !cancelled) {
+                    this.updateTouchReorderTarget(clientX, clientY);
+                    this.suppressClickUntil = Date.now() + 500;
+                }
+                const drag = this.reorderDrag;
+                const target = this.reorderDropTarget;
+                this.shelfDnd.endTouch(cancelled, clientX, clientY);
+                if (!cancelled && drag && target) {
+                    this.dropReorder({clientX, clientY, preventDefault() {}, stopPropagation() {}}, drag.type, target, drag.parentId);
+                } else this.clearReorderDrag();
+            },
+        });
     }
 
     activateTouchReorder(gesture) {
-        if (this.touchReorder !== gesture || gesture.scrolling) return;
-        gesture.timer = null;
-        gesture.active = true;
-        this.root.classList.add("ct-touch-dragging");
-        let captured = false;
-        try {
-            if (typeof gesture.source.setPointerCapture === "function") {
-                gesture.source.setPointerCapture(gesture.pointerId);
-                captured = true;
-            }
-        } catch { /* Pointer capture is optional. */ }
-        try { window.getSelection?.()?.removeAllRanges?.(); } catch { /* Selection may be unavailable. */ }
-        if (!this.beginReorderDrag(gesture.config.type, gesture.config.id, gesture.config.parentId, gesture.source)) {
-            this.endTouchReorder(gesture, null, true);
-            return;
-        }
-        if (captured) {
-            gesture.source.addEventListener("lostpointercapture", () => {
-                if (this.touchReorder === gesture) this.endTouchReorder(gesture, null, true);
-            }, {once: true});
-        }
-        this.updateTouchReorderTarget(gesture.lastX, gesture.lastY);
-    }
-
-    moveTouchReorder(gesture, event) {
-        if (this.touchReorder !== gesture || event.pointerId !== gesture.pointerId) return;
-        gesture.lastX = event.clientX;
-        gesture.lastY = event.clientY;
-        if (!gesture.active) {
-            if (gesture.scrolling) return;
-            if (Math.hypot(event.clientX - gesture.startX, event.clientY - gesture.startY) > TOUCH_DRAG_TOLERANCE) {
-                if (gesture.timer) clearTimeout(gesture.timer);
-                gesture.timer = null;
-                gesture.scrolling = true;
-            }
-            return;
-        }
-        if (event.cancelable) event.preventDefault();
-        this.updateTouchReorderTarget(event.clientX, event.clientY);
+        gesture?.activate();
     }
 
     updateTouchReorderTarget(clientX, clientY) {
+        const element = document.elementFromPoint?.(clientX, clientY);
+        if (this.shelfDnd.moveTouch(element, clientX, clientY)) {
+            this.clearReorderDropTarget();
+            return;
+        }
         const drag = this.reorderDrag;
         if (!drag) return;
         const selector = {
@@ -1758,8 +1782,6 @@ export class CardTreeView {
             document: ".ct-tree-row[data-document-reorder-id]",
             "document-card": ".ct-card[data-document-reorder-id]",
         }[drag.type];
-        const element = selector && typeof document.elementFromPoint === "function"
-            ? document.elementFromPoint(clientX, clientY) : null;
         const targetRow = element?.closest?.(selector) || null;
         const targetParent = targetRow?.dataset.reorderParent || null;
         if (!targetRow || !this.root.contains(targetRow) || targetRow.closest("[hidden], [inert]") ||
@@ -1768,45 +1790,6 @@ export class CardTreeView {
             return;
         }
         this.reorderDragOver({clientX, clientY, preventDefault() {}, stopPropagation() {}}, drag.type, targetRow, targetParent);
-    }
-
-    endTouchReorder(gesture, event, cancelled) {
-        if (!gesture || this.touchReorder !== gesture) return;
-        if (gesture.timer) {
-            clearTimeout(gesture.timer);
-            gesture.timer = null;
-        }
-        if (gesture.active && !cancelled) {
-            const clientX = event?.clientX ?? gesture.lastX;
-            const clientY = event?.clientY ?? gesture.lastY;
-            this.updateTouchReorderTarget(clientX, clientY);
-            const drag = this.reorderDrag;
-            const target = this.reorderDropTarget;
-            if (drag && target) {
-                this.dropReorder({clientX, clientY, preventDefault() {}, stopPropagation() {}}, drag.type, target, drag.parentId);
-            } else {
-                this.clearReorderDrag();
-            }
-            this.suppressClickUntil = Date.now() + 500;
-        } else {
-            this.clearReorderDrag();
-        }
-        this.finishTouchReorder(gesture);
-    }
-
-    finishTouchReorder(gesture) {
-        window.removeEventListener("pointermove", gesture.onMove);
-        window.removeEventListener("pointerup", gesture.onUp);
-        window.removeEventListener("pointercancel", gesture.onCancel);
-        if (this.touchReorder === gesture) this.touchReorder = null;
-        this.activePointerType = "";
-        this.root.classList.remove("ct-touch-dragging");
-        if (gesture.source) {
-            try {
-                if (gesture.source.hasPointerCapture?.(gesture.pointerId)) gesture.source.releasePointerCapture(gesture.pointerId);
-            } catch { /* Pointer capture may already be released. */ }
-            gesture.source.draggable = true;
-        }
     }
 
     reorderTargetID(type, row) {
@@ -1818,21 +1801,22 @@ export class CardTreeView {
 
     handleBookmarkDrop(event) {
         const destination = event.target.closest("[data-bookmark-drop-group]");
+        if (!destination && this.reorderDrag) return;
         const groupId = destination?.dataset.bookmarkDropGroup ??
             (event.currentTarget === this.scroller ? this.bookmarkGroupId : null);
-        if (!groupId || !canDropBookmark(event.dataTransfer)) {
+        if (!groupId || !canCollect(event.dataTransfer)) {
             this.setBookmarkDropTarget(null);
             return;
         }
         event.preventDefault();
         event.stopPropagation();
         if (event.type === "dragover") {
-            event.dataTransfer.dropEffect = "copy";
+            event.dataTransfer.dropEffect = event.dataTransfer.effectAllowed === "move" ? "move" : "copy";
             this.setBookmarkDropTarget(destination || event.target.closest(".ct-card") || this.scroller);
             return;
         }
         this.setBookmarkDropTarget(null);
-        const ids = draggedBookmarks(event.dataTransfer, window.siyuan?.config?.system?.workspaceDir);
+        const ids = shelfTransferItems(event.dataTransfer).map(item => item.id);
         if (ids.length) this.addToBookmarkGroup(groupId, ids);
         else this.actions.notice?.("没有可添加的思源文档或块");
     }
@@ -2691,6 +2675,20 @@ export class CardTreeView {
         if (color) node.dataset.cardColor = color;
     }
 
+    appendDocumentLabel(parent, doc, label, fallback = doc.path === "/" ? "iconFilesRoot" : "iconFile") {
+        // The label stays in place even when a card has no icon or an image fails to load.
+        const id = doc.id || doc.rootID;
+        const live = id && !doc.locked && !doc.unavailable && !doc.bookmarkGroup && !doc.bookmarkBlock;
+        if (live) {
+            label.dataset.iconDocumentId = id;
+            label.dataset.iconFallback = fallback;
+        }
+        const value = live ? this.store.documentIcons.get(id) ?? doc.icon : doc.icon;
+        const graphic = doc.locked ? icon("iconLock") : doc.bookmarkBlock ? icon("iconQuote") : documentIcon({icon: value}, fallback);
+        if (graphic) parent.append(graphic);
+        parent.append(label);
+    }
+
     renderRecentDocs() {
         const docs = this.store.recentDocs.slice(0, this.store.recentDocCount);
         this.recent.dataset.empty = String(docs.length === 0);
@@ -2703,13 +2701,18 @@ export class CardTreeView {
         this.recentList.replaceChildren(...docs.map(doc => {
             const title = doc.title || "未命名文档";
             const row = element("div", "ct-tree-row ct-recent-row");
+            row.dataset.shelfId = doc.rootID;
+            row.dataset.shelfKind = "doc";
+            row.dataset.shelfTargetId = doc.rootID;
+            row.draggable = true;
             this.markDocumentColor(row, doc.rootID);
             const open = button(title, "ct-recent-open");
             open.dataset.recentId = doc.rootID;
             open.title = "打开正文：" + title;
             open.setAttribute("aria-label", title + "，打开正文");
             if (activeId === doc.rootID) nextFocus = open;
-            open.replaceChildren(documentIcon(doc), element("span", "ct-tree-text", title));
+            open.replaceChildren();
+            this.appendDocumentLabel(open, doc, element("span", "ct-tree-text", title));
             if (this.pinnedDocIds.has(doc.rootID)) open.append(pinIndicator());
             open.append(openIndicator());
             open.addEventListener("click", () => this.actions.open(doc.rootID, this.dock));
@@ -2742,6 +2745,12 @@ export class CardTreeView {
         row.setAttribute("aria-selected", String(Boolean(selected)));
         row.dataset.branchKey = key;
         row.dataset.treeKey = pinnedRoot ? `pin:${pinnedRoot}:${key}` : key;
+        if (doc.id && !doc.unavailable && !doc.locked && !isNotebookDocument(doc)) {
+            row.dataset.shelfId = doc.id;
+            row.dataset.shelfKind = "doc";
+            row.dataset.shelfTargetId = doc.id;
+            row.draggable = true;
+        }
         const canReorderStart = target => !target?.closest?.(".ct-tree-arrow, .ct-tree-menu, .ct-tree-create-child");
         if (pinnedRoot && depth === 1 && !window.siyuan?.config?.readonly && !doc.unavailable) {
             row.dataset.pinnedRoot = doc.id;
@@ -2795,11 +2804,10 @@ export class CardTreeView {
             if (available) marker.classList.add("ct-tree-leaf");
             row.append(marker);
         }
-        const treeIcon = doc.locked ? icon("iconLock") : doc.folder ? documentIcon(doc, "iconFolder") : documentIcon(doc);
         const text = element("span", "ct-tree-text", doc.title);
         const ordinaryDocument = doc.id && !isNotebookDocument(doc);
         if (available && ordinaryDocument) text.title = "Ctrl + 点击打开正文（macOS：⌘ + 点击）";
-        row.append(treeIcon, text);
+        this.appendDocumentLabel(row, doc, text, doc.folder ? "iconFolder" : undefined);
         const canCreateChild = !pinnedRoot && available && !window.siyuan?.config?.readonly &&
             this.store.showCreateChildButton && (isNotebookRoot(doc) || ordinaryDocument);
         if (canCreateChild) {
@@ -2905,6 +2913,7 @@ export class CardTreeView {
             const separator = element("span", "ct-crumb-separator", "/");
             separator.setAttribute("aria-hidden", "true");
             current = button(selection.title, "ct-crumb");
+            current.dataset.shelfTargetId = selection.id;
             this.setContextTitle(current, selection.title, selection);
             current.title = `打开笔记：${selection.title}`;
             current.setAttribute("aria-label", current.title);
@@ -2938,12 +2947,13 @@ export class CardTreeView {
     }
 
     setContextTitle(node, title, selection) {
-        node.replaceChildren(element("span", "ct-context-text", title));
-        if (!selection) return;
+        const label = element("span", "ct-context-text", title);
+        node.replaceChildren();
+        if (!selection) return node.append(label);
         const context = selection.id
             ? this.store.documents.get(documentKey(selection.notebookId, selection.path)) || selection
             : {path: "/", icon: this.store.notebooks.find(item => item.id === selection.notebookId)?.icon};
-        node.prepend(documentIcon(context));
+        this.appendDocumentLabel(node, context, label);
     }
 
     renderMobileContext() {
@@ -3227,9 +3237,15 @@ export class CardTreeView {
         if (compact) article.classList.add("ct-card--calendar-result");
         article.dataset.docId = doc.id;
         article.dataset.previewKey = key;
+        const shelfDrag = Boolean(doc.id && !doc.unavailable && !doc.locked && !doc.bookmarkGroup && !isNotebookDocument(doc));
+        if (shelfDrag) {
+            article.dataset.shelfId = doc.id;
+            article.dataset.shelfKind = doc.bookmarkBlock ? "block" : "doc";
+            if (!doc.bookmarkBlock) article.dataset.shelfTargetId = doc.id;
+        }
         if (this.bookmarkGroupId && isDateGrouping(this.cardGrouping)) article.dataset.bookmarkReorderScope = groupKey;
         if (doc.bookmarkGroup) article.dataset.bookmarkDropGroup = doc.id;
-        const canMouseDragCard = target => !target?.closest?.(".ct-card-footer, button, a, input, select, textarea");
+        const canMouseDragCard = target => !target?.closest?.(".ct-card-footer, button:not(.ct-card-main), a, input, select, textarea");
         const canTouchDragCard = target => !target?.closest?.(".ct-card-footer, .ct-card-menu, .ct-card-children, .ct-card-retry, a, input, select, textarea");
         if (reorder && this.canReorderBookmarkCard(doc)) {
             article.dataset.bookmarkReorderId = doc.id;
@@ -3255,6 +3271,7 @@ export class CardTreeView {
         // Keep the action label available to assistive technology and tooltips,
         // while leaving the card header to display the document title only once.
         const main = button("", "ct-card-main");
+        if (shelfDrag && !article.draggable) main.draggable = true;
         main.title = doc.title;
         const actionLabel = doc.folder || doc.bookmarkGroup ? "进入目录" : doc.bookmarkBlock ? "定位块" : "打开笔记";
         article.classList.toggle("ct-card--folder", Boolean(doc.folder || doc.bookmarkGroup));
@@ -3270,9 +3287,8 @@ export class CardTreeView {
         const cover = element("div", "ct-card-cover");
         cover.hidden = true;
         const title = element("h3", "ct-card-title");
-        const titleIcon = doc.bookmarkBlock ? icon("iconQuote") : documentIcon(doc, doc.folder || doc.bookmarkGroup ? "iconFolder" : false);
-        if (titleIcon) title.append(titleIcon);
-        title.append(element("span", "ct-card-title-text", doc.title));
+        this.appendDocumentLabel(title, doc, element("span", "ct-card-title-text", doc.title),
+            doc.folder || doc.bookmarkGroup ? "iconFolder" : "");
         const excerpt = element("p", "ct-card-excerpt", doc.bookmarkBlock ? "正在读取块摘要…" : "正在读取正文摘要…");
         excerpt.hidden = Boolean(doc.folder || doc.bookmarkGroup || doc.unavailable);
         main.append(cover, title, excerpt);
@@ -3373,6 +3389,7 @@ export class CardTreeView {
             if (preview.image && !record.cover.firstChild) {
                 const image = element("img");
                 image.alt = "";
+                image.draggable = false;
                 image.loading = "lazy";
                 image.src = preview.image;
                 image.addEventListener("error", () => { record.cover.hidden = true; });
@@ -3396,9 +3413,10 @@ export class CardTreeView {
 
     destroy() {
         this.destroyed = true;
+        this.touchReorder?.finish(true);
+        this.shelfDnd.dispose();
         this.treeHoverPreview?.destroy();
         this.calendarPrototype?.destroy();
-        if (this.touchReorder) this.endTouchReorder(this.touchReorder, null, true);
         this.clearReorderDrag();
         this.suppressClickUntil = 0;
         this.navigationAnimation?.cancel();
@@ -3421,7 +3439,6 @@ export class CardTreeView {
         this.root.removeEventListener("dragstart", this.onRootDragStart, true);
         this.root.removeEventListener("click", this.onRootClick, true);
         this.root.removeEventListener("contextmenu", this.onRootContextMenu, true);
-        this.root.removeEventListener("touchmove", this.onRootTouchMove);
         this.hideContextMenu();
         this.cardNodes.clear();
         this.root.replaceChildren();

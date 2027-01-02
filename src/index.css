@@ -1,4 +1,4 @@
-.ct-workspace {
+:is(.ct-workspace, .ct-shelf-dialog, .ct-shelf-ball, .ct-shelf-drag-ghost, .ct-shelf-targets) {
     --ct-surface: var(--b3-theme-background, #fdfdfd);
     --ct-sidebar: var(--b3-theme-surface, #f0f1f3);
     --ct-text: var(--b3-theme-on-background, #262b31);
@@ -7,14 +7,16 @@
     --ct-accent: var(--b3-theme-primary, #46675c);
     --ct-hover: var(--b3-list-hover, color-mix(in srgb, var(--ct-surface) 92%, var(--ct-text)));
     --ct-selected: var(--b3-theme-primary-lightest, #e2ece6);
+    --ct-font-size: 13px;
+    --ct-font-small: calc(var(--ct-font-size) - 1px);
+}
+.ct-workspace {
     --ct-card-height: 300px;
     --ct-card-title-line: calc(var(--ct-font-card-title) * 1.45);
     --ct-card-title-lines: 2;
     --ct-card-footer-height: 34px;
     --ct-toolbar-height: 48px;
     --ct-toolbar-inset: 12px;
-    --ct-font-size: 13px;
-    --ct-font-small: calc(var(--ct-font-size) - 1px);
     --ct-font-meta: calc(var(--ct-font-size) - 2px);
     --ct-font-card-title: calc(var(--ct-font-size) + 3px);
     --ct-card-canvas: var(--ct-sidebar);
@@ -43,6 +45,9 @@
 .ct-toolbar { display: flex; align-items: center; flex: 0 0 auto; gap: 4px; min-height: var(--ct-toolbar-height); background: var(--ct-surface); padding: 6px var(--ct-toolbar-inset); border-bottom: 1px solid var(--ct-border); z-index: 4; }
 .ct-toolbar .ct-button { width: 36px; min-height: 36px; padding: 0; border-radius: 6px; }
 .ct-toolbar .ct-more-toggle svg { width: 21px; height: 21px; color: var(--ct-text); }
+.ct-workspace .ct-shelf-toggle { position: relative; color: var(--ct-muted); }
+.ct-workspace .ct-shelf-toggle[aria-expanded="true"] { color: var(--ct-accent); background: var(--ct-selected); }
+.ct-shelf-badge { position: absolute; top: 2px; right: 2px; min-width: 14px; height: 14px; padding: 0 3px; border-radius: 8px; color: var(--b3-theme-on-primary, #fff); background: var(--ct-accent); font-size: 9px; line-height: 14px; font-variant-numeric: tabular-nums; }
 .ct-toolbar svg { width: 18px; height: 18px; }
 .ct-toolbar-title { display: flex; align-items: center; flex: 1; min-width: 0; gap: 8px; padding-inline: 4px; }
 .ct-toolbar-title :is(.ct-crumb-current, .ct-mobile-title, .ct-notebook-crumb) { display: flex; align-items: center; gap: 6px; }
@@ -77,6 +82,116 @@
 .ct-tree-section-toggle::after { content: ""; margin-inline-start: auto; width: 7px; height: 7px; border: solid currentColor; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); transition: transform .18s ease; }
 .ct-tree-section-toggle[aria-expanded="true"]::after { position: relative; top: -1px; }
 .ct-tree-section-toggle[aria-expanded="true"]::after { transform: rotate(45deg); }
+/* The non-modal shelf must not match SiYuan's desktop dialog selectors. */
+.ct-shelf-overlay { position: fixed; inset: 0; pointer-events: none; padding: 0; }
+.ct-shelf-overlay[hidden], .ct-shelf-overlay > .b3-dialog__scrim, .ct-shelf-overlay > [hidden] { display: none !important; }
+.ct-shelf-overlay:not(.b3-dialog) > .ct-shelf-dialog { transform: none; opacity: 1; }
+.ct-shelf-overlay > .ct-shelf-dialog {
+    pointer-events: auto;
+    box-sizing: border-box;
+    max-width: calc(100vw - 12px) !important;
+    max-height: calc(100dvh - 48px);
+    min-width: min(268px, 95vw);
+    min-height: min(242px, 72vh);
+    background: var(--ct-surface);
+    color: var(--ct-text);
+    font-size: var(--ct-font-size);
+}
+.ct-shelf-dialog > .b3-dialog__header {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    cursor: move;
+    touch-action: none;
+    padding: 6px 8px 6px 16px !important;
+    font-size: 14px;
+    font-weight: 600;
+    border-bottom: 1px solid var(--ct-border);
+}
+.ct-shelf-dialog .ct-shelf-minimize { margin-inline-start: auto; }
+.ct-shelf-ball {
+    display: grid;
+    place-items: center;
+    position: absolute;
+    width: 46px;
+    height: 46px;
+    padding: 0;
+    box-sizing: border-box;
+    border: 1px solid var(--ct-border);
+    border-radius: 50%;
+    background: var(--ct-surface);
+    color: var(--ct-accent);
+    box-shadow: 0 2px 6px #0001, 0 6px 20px #0002;
+    pointer-events: auto;
+    touch-action: none;
+    user-select: none;
+    cursor: grab;
+}
+.ct-shelf-ball:active { cursor: grabbing; }
+.ct-shelf-ball:hover { background: var(--ct-selected); border-color: var(--ct-accent); }
+.ct-shelf-ball:focus-visible { outline: 2px solid var(--ct-accent); outline-offset: 2px; }
+.ct-shelf-ball svg { width: 24px; height: 24px; fill: currentColor; }
+.ct-shelf-ball .ct-shelf-badge {
+    top: 0;
+    right: 0;
+    height: 16px;
+    min-width: 16px;
+    font: 600 10px/16px var(--b3-font-family, sans-serif);
+    box-shadow: 0 0 0 2px var(--ct-surface);
+}
+.ct-shelf-ball[data-shelf-drop] {
+    color: var(--b3-theme-on-primary, #fff);
+    background: var(--ct-accent);
+    outline-offset: 3px;
+}
+.ct-shelf-dialog .b3-dialog__body { display: flex; min-height: 0; padding: 0; overflow: auto; }
+.ct-shelf-dialog *, .ct-shelf-drag-ghost, .ct-shelf-targets { box-sizing: border-box; }
+.ct-shelf-dialog button { font-family: inherit; cursor: pointer; }
+.ct-shelf-dialog button:disabled { opacity: .48; cursor: default; }
+.ct-shelf-dialog button:focus-visible { outline: 2px solid var(--ct-accent); outline-offset: -2px; }
+.ct-shelf-dialog button:enabled:hover { background: var(--ct-hover); }
+.ct-shelf-dialog svg { width: 16px; height: 16px; fill: currentColor; }
+.ct-shelf { display: flex; flex: 1; min-height: 184px; flex-direction: column; user-select: none; }
+.ct-shelf-tools, .ct-shelf-destination, .ct-shelf-actions { display: flex; align-items: center; gap: 6px; }
+.ct-shelf-tools { padding: 4px 8px; color: var(--ct-muted); font-size: 12px; }
+.ct-shelf-tools .ct-shelf-clear { margin-left: auto; }
+.ct-shelf-count { font-variant-numeric: tabular-nums; }
+.ct-shelf-list { display: flex; flex-direction: column; gap: 4px; min-height: 0; flex: 1; margin: 0; padding: 0 8px 8px; overflow: auto; list-style: none; }
+.ct-shelf-empty { display: grid; justify-items: center; align-content: center; gap: 10px; flex: 1; padding: 10px; color: var(--ct-muted); }
+.ct-shelf-empty svg { width: 28px; height: 28px; }
+.ct-shelf-item { display: flex; align-items: center; flex: none; border-radius: 6px; background: var(--ct-sidebar); }
+.ct-shelf-label, .ct-shelf-results button, .ct-shelf-actions button {
+    color: inherit;
+    text-align: left;
+    font: inherit;
+    border: none;
+    border-radius: 6px;
+    padding: 8px;
+    background: transparent;
+}
+.ct-shelf-label { display: flex; align-items: center; min-width: 0; gap: 8px; flex: 1; }
+.ct-shelf-item[draggable=true] .ct-shelf-label { cursor: grab; }
+.ct-shelf-item[draggable=false] .ct-shelf-label { color: var(--ct-muted); }
+.ct-shelf-dialog .ct-shelf-label[aria-pressed=true] { background: var(--ct-selected); box-shadow: inset 3px 0 var(--ct-accent); }
+.ct-shelf-kind { flex: 0 0 30px; text-align: center; font-size: 11px; color: var(--ct-muted); }
+.ct-shelf-item-label, .ct-shelf-results button { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-shelf-item-remove { width: 30px; font-size: 17px; }
+.ct-shelf-footer { position: relative; padding: 8px 12px 12px; border-top: 1px solid var(--ct-border); }
+.ct-shelf-destination label { display: flex; flex: 1; min-width: 0; align-items: center; gap: 8px; white-space: nowrap; color: var(--ct-muted); }
+.ct-shelf-destination input { width: 100%; min-width: 0; padding: 6px; color: var(--ct-text); font: inherit; background: var(--ct-surface); border: 1px solid var(--ct-border); border-radius: 5px; }
+.ct-shelf-destination input:focus { outline: 1px solid var(--ct-accent); }
+.ct-shelf-results:not([hidden]) { position: absolute; bottom: 100%; inset-inline: 8px; overflow: auto; max-height: min(140px, 24vh); padding: 6px; border: 1px solid var(--ct-border); border-radius: 6px; background: var(--ct-surface); box-shadow: 0 4px 16px #0002; }
+.ct-shelf-results button { display: block; width: 100%; }
+.ct-shelf-actions { margin-top: 8px; }
+.ct-shelf-actions button { flex: 1 0 auto; text-align: center; background: var(--ct-sidebar); }
+.ct-shelf-actions button[data-operation=ref] { color: var(--ct-accent); background: var(--ct-selected); }
+[data-shelf-drop], .ct-workspace .ct-card[data-collect-selected] { outline: 2px solid var(--b3-theme-primary, #46675c); outline-offset: -2px; }
+.layout-tab-container:has(.ct-workspace [data-shelf-drop]) > .layout-tab-container__drag { opacity: 0; }
+.ct-shelf-drag-ghost, .ct-shelf-targets { position: fixed; z-index: 2147483646; color: var(--ct-text); background: var(--ct-surface); padding: 8px; border-radius: 8px; border: 1px solid var(--ct-border); box-shadow: 0 6px 20px #0002; font-size: 13px; }
+.ct-shelf-drag-ghost { top: 0; left: 0; pointer-events: none; max-width: min(200px, 75vw); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ct-shelf-targets { inset: auto 8px max(12px, env(safe-area-inset-bottom)); display: flex; gap: 6px; overflow: auto; }
+.ct-shelf-targets span { padding: 12px; white-space: nowrap; background: var(--ct-sidebar); border-radius: 6px; }
+.ct-shelf-targets span[data-shelf-dropzone] { background: var(--ct-selected); color: var(--ct-accent); }
 /* BEGIN preview/calendar.css */
 .ct-calendar-dock {
     flex: none;
@@ -781,7 +896,8 @@
     padding: 0;
 }
 .ct-workspace.ct-arke .ct-arke-mast-toggle svg { width: 19px; height: 19px; }
-.ct-workspace.ct-arke .ct-arke-mast > .ct-calendar-toggle {
+.ct-workspace.ct-arke .ct-arke-mast:has(.ct-shelf-toggle) { gap: 4px; padding-inline: 12px 6px; }
+.ct-workspace.ct-arke .ct-arke-mast > :is(.ct-shelf-toggle, .ct-calendar-toggle) {
     width: 28px;
     min-width: 28px;
     height: 28px;
@@ -790,8 +906,9 @@
     padding: 0;
     border-radius: 6px;
 }
+.ct-workspace.ct-arke .ct-arke-mast > .ct-shelf-toggle + .ct-calendar-toggle,
 .ct-workspace.ct-arke .ct-arke-mast > .ct-calendar-toggle + .ct-arke-mast-toggle { margin-inline-start: 0; }
-.ct-workspace.ct-arke .ct-arke-mast > .ct-calendar-toggle svg { width: 18px; height: 18px; }
+.ct-workspace.ct-arke .ct-arke-mast > :is(.ct-calendar-toggle, .ct-shelf-toggle) svg { width: 18px; height: 18px; }
 .ct-workspace.ct-arke .ct-sidebar-scroll { padding: 0 4px 12px; scroll-padding-top: 4px; }
 .ct-workspace.ct-arke .ct-tree-pane .ct-scrollbar { right: 0; width: 8px; }
 .ct-workspace.ct-arke .ct-tree-section { padding: 0; border: 0; margin-bottom: 4px; }

@@ -2,6 +2,24 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import {KernelAPI} from "../src/api.js";
 
+test("reference text uses SiYuan's endpoint, preserves native escaping and rejects missing anchors", async () => {
+    const requests = [];
+    const values = ["文档标题", "Tom&#39;s &amp; &lt;段落&gt;", "empty-block", null, ""];
+    const controller = new AbortController();
+    const api = new KernelAPI(async (endpoint, options) => {
+        requests.push([endpoint, JSON.parse(options.body)]);
+        assert.equal(options.signal.aborted, false);
+        return {ok: true, json: async () => ({code: 0, data: values.shift()})};
+    });
+    assert.equal(await api.refText("document", controller.signal), "文档标题");
+    assert.equal(await api.refText("paragraph", controller.signal), "Tom&#39;s &amp; &lt;段落&gt;");
+    assert.equal(await api.refText("empty-block", controller.signal), "empty-block");
+    await assert.rejects(api.refText("missing"), /锚文本/);
+    await assert.rejects(api.refText("invalid"), /锚文本/);
+    assert.deepEqual(requests, ["document", "paragraph", "empty-block", "missing", "invalid"]
+        .map(id => ["/api/block/getRefText", {id}]));
+});
+
 test("document actions and location use the matching kernel endpoints", async () => {
     const requests = [];
     const api = new KernelAPI(async (endpoint, options) => {
@@ -60,6 +78,17 @@ test("empty child creation uses a generated storage path and blank title", async
         endpoint: "/api/filetree/createDoc",
         body: {notebook: "box", path: "/parent/new-document-id.sy", title: "", md: ""},
     }]);
+});
+
+test("missing diary endpoints explain version requirements without masking other errors", async () => {
+    const api = new KernelAPI(async () => ({ok: false, status: 404}));
+    await assert.rejects(api.dailyNoteInfo("box", "2026-11-03"), /3\.8\.7/);
+    await assert.rejects(api.createDailyNote("box", "2026-11-03"), /3\.8\.7/);
+    await assert.rejects(api.notebooks(), /HTTP 404/);
+    const offline = new KernelAPI(async () => ({ok: false, status: 503}));
+    await assert.rejects(offline.dailyNoteInfo("box", "2026-11-03"), /HTTP 503/);
+    const invalid = new KernelAPI(async () => ({ok: true, json: async () => ({code: 0, data: null})}));
+    await assert.rejects(invalid.dailyNoteInfo("box", "2026-11-03"), /日记/);
 });
 
 test("deletion can wait for an interactive confirmation, while other requests still time out", async t => {

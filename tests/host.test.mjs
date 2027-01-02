@@ -39,7 +39,10 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
             this.options = options;
             this.root = dom.window.document.createElement("div");
             this.root.innerHTML = options.content || "";
-            this.element = {querySelector: selector => selector === ".ct-dialog-root" ? this.root : this.root.querySelector(selector)};
+            this.element = dom.window.document.createElement("div");
+            this.element.innerHTML = '<div class="b3-dialog"><div class="b3-dialog__container"><header class="b3-dialog__header"></header></div></div>';
+            this.element.querySelector(".b3-dialog__container").append(this.root);
+            this.root = this.element.querySelector(".ct-dialog-root") || this.root;
             calls.dialogs.push(this);
         }
         destroy() { this.options.destroyCallback?.(); }
@@ -70,7 +73,10 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         getAllTabs: () => allTabs,
         openInputDialog: options => calls.inputDialogs.push(options),
         openEmoji: options => calls.emojiPickers.push(options),
-        confirm: (...args) => calls.confirmations.push(args),
+        confirm: (...args) => {
+            calls.confirmations.push(args);
+            return {destroy() { args.closed = true; args[3]?.(); }};
+        },
         openDocTreeMenu: supportsNativeMenu ? async options => {
             calls.nativeMenus.push(options);
             return true;
@@ -110,8 +116,8 @@ async function pluginFor(frontend, settings = {}, dom = new JSDOM("<!doctype htm
         setStoredSettings: value => { storedSettings = value; }};
 }
 
-test("tab bookmark actions are added before SiYuan positions its native menu", async t => {
-    const {plugin, dom, setAllTabs} = await pluginFor("desktop");
+test("native tab menu can shelve the right-clicked document before the first view opens", async t => {
+    const {plugin, dom, calls, setActiveEditor, setAllTabs} = await pluginFor("desktop");
     t.after(async () => { await plugin.onunload(); dom.window.close(); });
     let currentMenu;
     let popupItems = [];
@@ -152,16 +158,46 @@ test("tab bookmark actions are added before SiYuan positions its native menu", a
         id: "editor-tab", title: "文档页签",
         headElement: {dataset: {initdata: JSON.stringify({instance: "Editor", rootId: "doc-a", notebookId: "book-a"})}},
     };
-    setAllTabs([editorTab]);
+    const active = {editor: {protyle: {block: {rootID: "doc-b"}, notebookId: "book-a"}}};
+    setActiveEditor(active.editor);
+    setAllTabs([{id: "active", model: active}, editorTab]);
+    plugin.store.api.notebooks = async () => [{id: "book-a"}];
+    plugin.store.api.blockInfo = async id => ({
+        rootID: id === "focused-block" ? "doc-a" : id, box: "book-a", path: "/doc-a.sy",
+    });
     const editorHeader = dom.window.document.createElement("li");
     editorHeader.dataset.type = "tab-header";
     editorHeader.dataset.id = editorTab.id;
     dom.window.document.body.append(editorHeader);
     editorHeader.dispatchEvent(new dom.window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}));
-    assert.deepEqual(popupItems, ["card-tree-tab-bookmark-divider", "card-tree-tab-bookmark-current", "card-tree-tab-bookmark-all"]);
+    assert.deepEqual(popupItems, ["card-tree-tab-bookmark-divider", "card-tree-tab-bookmark-current",
+        "card-tree-tab-bookmark-all", "card-tree-tab-shelf"]);
     assert.ok(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-current"));
     assert.ok(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-all"));
     assert.equal(currentMenu.element.classList.contains("fn__none"), false);
+    const shelfAction = () => currentMenu.items.find(item => item.id === "card-tree-tab-shelf");
+    assert.equal(shelfAction().label, "添加到暂存架");
+    currentMenu.popup();
+    assert.equal(currentMenu.items.filter(item => item.id === "card-tree-tab-shelf").length, 1);
+    await shelfAction().click();
+    assert.equal(plugin.views.size, 0);
+    assert.equal(plugin.shelfDialog, null);
+    assert.deepEqual(Array.from(plugin.store.shelfItems, item => [item.id, item.kind]), [["doc-a", "doc"]]);
+    editorTab.headElement.dataset.initdata = JSON.stringify({instance: "Editor", blockId: "focused-block", notebookId: "book-a"});
+    editorHeader.dispatchEvent(new dom.window.MouseEvent("contextmenu", {bubbles: true}));
+    await shelfAction().click();
+    assert.match(calls.messages.at(-1).message, /已在暂存架/);
+    assert.equal(plugin.store.shelfItems.length, 1);
+    editorHeader.dataset.id = "active";
+    editorHeader.dispatchEvent(new dom.window.MouseEvent("contextmenu", {bubbles: true}));
+    plugin.store.api.notebooks = async () => [];
+    await shelfAction().click();
+    assert.equal(calls.messages.at(-1).type, "error");
+    assert.equal(plugin.store.shelfItems.length, 1);
+    plugin.store.api.notebooks = async () => [{id: "book-a"}];
+    await shelfAction().click();
+    await plugin.flushSettings();
+    assert.deepEqual(Array.from(calls.saved.at(-1).data.shelfItems, item => item.id), ["doc-a", "doc-b"]);
 
     const pluginHeader = dom.window.document.createElement("li");
     pluginHeader.dataset.type = "tab-header";
@@ -170,6 +206,7 @@ test("tab bookmark actions are added before SiYuan positions its native menu", a
     pluginHeader.dispatchEvent(new dom.window.MouseEvent("contextmenu", {bubbles: true, cancelable: true}));
     assert.deepEqual(popupItems, ["card-tree-tab-bookmark-divider", "card-tree-tab-bookmark-all"]);
     assert.equal(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-current"), false);
+    assert.equal(shelfAction(), undefined);
     assert.ok(currentMenu.items.some(item => item.id === "card-tree-tab-bookmark-all"));
 });
 
@@ -1671,6 +1708,164 @@ test("calendar and diary state syncs as one shared configuration across devices"
     assert.equal(saved.diary.notebookId, "remote-two");
 });
 
+test("diary notebook settings load notebooks before any card view is mounted", async t => {
+    const {plugin, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    dom.window.siyuan = {storage: {"local-dailynoteid": "daily"}};
+    let requests = 0;
+    plugin.store.api.notebooks = async () => {
+        requests++;
+        return [
+            {id: "other", name: "工作"}, {id: "daily", name: "日记", encrypted: true, unlocked: true},
+            {id: "locked", name: "加密", encrypted: true, unlocked: false},
+            {id: "closing", name: "锁定中", encrypted: true, unlocked: true, state: "Locking"},
+            {id: "closed", name: "关闭", closed: true},
+        ];
+    };
+
+    const item = plugin.setting.items.find(entry => entry.title === "日记笔记本");
+    const action = item.createActionElement();
+    dom.window.document.body.append(action);
+    const select = action.querySelector("select");
+    assert.equal(select.disabled, true);
+    assert.match(select.textContent, /正在读取/);
+    await new Promise(setImmediate);
+
+    assert.equal(requests, 1);
+    assert.equal(plugin.store.started, false);
+    assert.equal(plugin.store.diary.notebookId, "");
+    assert.deepEqual([...select.options].map(option => option.textContent), ["工作", "日记"]);
+    assert.equal(select.value, "daily");
+});
+
+test("the diary picker retries a failed request without overwriting the live tree", async t => {
+    const {plugin, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {store} = plugin;
+    store.setNotebooks([{id: "old", name: "原有笔记本"}]);
+    store.api.notebooks = async () => { throw new Error("请求超时"); };
+    const action = plugin.setting.items.find(item => item.title === "日记笔记本").createActionElement();
+    const select = action.querySelector("select");
+    await new Promise(setImmediate);
+    assert.match(select.textContent, /读取笔记本失败/);
+    assert.equal(select.disabled, true);
+    store.api.notebooks = async () => [{id: "private", name: "私人", encrypted: true, unlocked: false}];
+    action.querySelector("button").click();
+    await new Promise(setImmediate);
+    assert.equal(select.disabled, true);
+    assert.match(select.textContent, /打开或解锁/);
+    assert.equal(select.title, "");
+    assert.equal(action.querySelector("button").classList.contains("fn__none"), false);
+    store.api.notebooks = async () => [{id: "a", name: "记录"}, {id: "b", name: "工作"}];
+    action.querySelector("button").click();
+    await new Promise(setImmediate);
+    assert.equal(select.disabled, false);
+    assert.equal(select.value, "");
+    assert.match(select.selectedOptions[0].textContent, /请选择/);
+    assert.equal(store.notebooks[0].id, "old");
+    select.value = "b";
+    select.dispatchEvent(new dom.window.Event("change"));
+    assert.equal(store.diary.notebookId, "b");
+});
+
+test("an early calendar click shares notebook loading with settings and tree startup", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop", {calendar: {visible: true}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {store} = plugin;
+    delete store.start;
+    const list = Promise.withResolvers();
+    let reads = 0;
+    const created = [];
+    store.api.notebooks = () => { reads++; return list.promise; };
+    store.api.post = async () => [];
+    store.api.dailyNoteInfo = async () => ({existed: false});
+    store.api.createDailyNote = async (id, key) => { created.push([id, key]); return "new"; };
+    const root = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    plugin.mount(root, "dock");
+    const action = plugin.setting.items.find(item => item.title === "日记笔记本").createActionElement();
+    const day = root.querySelector(".ct-calendar-day");
+    day.click();
+    await new Promise(setImmediate);
+    assert.equal(reads, 1);
+    assert.deepEqual(created, []);
+    assert.deepEqual(calls.messages, []);
+    list.resolve([{id: "daily", name: "日记"}]);
+    await plugin.storeStartPromise;
+    await new Promise(setImmediate);
+    assert.equal(action.querySelector("select").value, "daily");
+    assert.deepEqual(created, [["daily", day.dataset.date]]);
+    assert.deepEqual(calls.documents.map(item => item.id), ["new"]);
+    assert.deepEqual(calls.messages, []);
+});
+
+test("an unavailable saved diary notebook stays unselected", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {diary: {notebookId: "missing"}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    plugin.store.api.notebooks = async () => [{id: "available", name: "工作"}];
+
+    const item = plugin.setting.items.find(entry => entry.title === "日记笔记本");
+    const action = item.createActionElement();
+    dom.window.document.body.append(action);
+    await new Promise(setImmediate);
+
+    const select = action.querySelector("select");
+    assert.equal(select.value, "");
+    assert.equal(select.options[0].textContent, "当前笔记本不可用，请重新选择");
+    assert.equal(plugin.store.diary.notebookId, "missing");
+});
+
+test("a hidden calendar does not call native diary APIs during initialization", async t => {
+    const {plugin, calls, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    delete plugin.store.start;
+    let requests = 0;
+    plugin.store.api.notebooks = async () => [{id: "daily", name: "日记"}];
+    plugin.store.api.post = async () => [];
+    plugin.store.api.dailyNoteInfo = async () => { requests++; throw new Error("日记接口不可用"); };
+    const root = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    plugin.mount(root, "dock");
+    await plugin.storeStartPromise;
+    plugin.refreshDiaryViews({force: true});
+    await new Promise(setImmediate);
+    assert.equal(requests, 0);
+    assert.equal(calls.messages.length, 0);
+});
+
+test("switching to diary mode restores daily note marks in both open views", async t => {
+    const {plugin, dom} = await pluginFor("desktop", {calendar: {visible: true, lastMode: "activity"}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {document} = dom.window;
+    plugin.store.api.notebooks = async () => [{id: "daily", name: "日记"}];
+    plugin.store.api.sqlQuery = async () => [];
+    plugin.store.api.dailyNoteInfo = async () => ({existed: true, id: "existing"});
+    const dock = document.body.appendChild(document.createElement("div"));
+    const tab = document.body.appendChild(document.createElement("div"));
+    plugin.mount(dock, "dock");
+    plugin.mount(tab, "tab");
+    await new Promise(setImmediate);
+    tab.querySelector(".ct-calendar-mode-toggle").click();
+    await new Promise(setImmediate);
+    assert.ok(tab.querySelector(".ct-calendar-day--existing"));
+    assert.ok(dock.querySelector(".ct-calendar-day--existing"));
+});
+
+test("a missing native diary lookup never triggers a date-unsafe creation", async t => {
+    const {plugin, calls, dom, setFetch} = await pluginFor("desktop", {calendar: {visible: true}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const endpoints = new Set();
+    plugin.store.api.notebooks = async () => [{id: "daily", name: "日记"}];
+    setFetch(async endpoint => { endpoints.add(endpoint); return {ok: false, status: 404}; });
+    const root = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    plugin.mount(root, "dock");
+    await new Promise(setImmediate);
+    assert.equal(calls.messages.length, 1);
+    assert.match(calls.messages[0].message, /3\.8\.7/);
+    root.querySelector(".ct-calendar-day").click();
+    await new Promise(setImmediate);
+    assert.deepEqual([...endpoints], ["/api/filetree/getDailyNoteInfo"]);
+    assert.equal(calls.documents.length, 0);
+});
+
 test("bookmark card preferences survive a desktop-to-mobile reload and preserve newer bookmark data", async t => {
     const initial = {id: "reading", name: "Reading", docs: []};
     const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {bookmarkGroups: [initial]});
@@ -1721,6 +1916,134 @@ test("bookmark card preferences survive a desktop-to-mobile reload and preserve 
     assert.equal(view.sortSelect.value, "tree");
 });
 
+test("shelf edits merge into newer settings and ordinary preference saves preserve remote changes", async t => {
+    const {plugin, calls, dom, setStoredSettings} = await pluginFor("desktop", {shelfItems: ["old", "shared"]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const ids = () => Array.from(plugin.store.shelfItems, item => item.id);
+    plugin.store.addShelfItems([{id: "local", kind: "block"}]);
+    plugin.store.removeShelfItems("old");
+    setStoredSettings({shelfItems: ["old", "shared", "remote"]});
+    await plugin.onDataChanged();
+    assert.deepEqual(ids(), ["shared", "local"]);
+    await plugin.flushSettings();
+    assert.deepEqual(ids(), ["shared", "remote", "local"]);
+    assert.deepEqual(Array.from(calls.saved.at(-1).data.shelfItems, item => item.id), ids());
+    plugin.store.setCardDensity("compact");
+    setStoredSettings({shelfItems: ["remote"]});
+    await plugin.flushSettings();
+    assert.deepEqual(ids(), ["remote"]);
+    setStoredSettings("");
+    await plugin.onDataChanged();
+    assert.deepEqual(ids(), ["remote"]);
+    setStoredSettings({shelfItems: []});
+    await plugin.onDataChanged();
+    assert.deepEqual(ids(), []);
+});
+
+test("edits made during a shelf save survive the earlier response", async t => {
+    const {plugin, dom} = await pluginFor("desktop");
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const pending = Promise.withResolvers();
+    const save = plugin.saveData.bind(plugin);
+    plugin.saveData = async (...args) => { await pending.promise; await save(...args); };
+    plugin.store.addShelfItems(["a"]);
+    const first = plugin.flushSettings();
+    await new Promise(setImmediate);
+    plugin.store.removeShelfItems("a");
+    plugin.store.addShelfItems(["b"]);
+    pending.resolve();
+    await first;
+    await plugin.flushSettings();
+    assert.deepEqual(Array.from((await plugin.loadData()).shelfItems, item => item.id), ["b"]);
+    assert.equal(plugin.shelfEdits.size, 0);
+});
+
+test("the tab and dock share a single shelf, moves require confirmation and keep failed entries", async t => {
+    const {plugin, dom, calls} = await pluginFor("desktop", {shelfItems: ["first", "second", "third"]});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {document} = dom.window;
+    const writes = [];
+    plugin.store.setNotebooks([{id: "box"}]);
+    Object.assign(plugin.store.api, {
+        async notebooks() { return [{id: "box"}]; },
+        async blockInfo(id) { return {rootID: id, rootTitle: "<b>目标</b>", path: "/" + id + ".sy", box: "box"}; },
+        async docsInfo(ids) { return new Map(ids.map(id => [id, {subFileCount: 2}])); },
+        async duplicateDoc(id, deep) { writes.push([id, deep]); return {id: id + "-copy"}; },
+        async moveDocsByID(id, target) {
+            writes.push([id, target]);
+            if (id === "second") throw Error("failed");
+        },
+    });
+    const tab = document.body.appendChild(document.createElement("div"));
+    const dock = document.body.appendChild(document.createElement("div"));
+    plugin.mount(tab, "tab");
+    plugin.mount(dock, "dock");
+    tab.querySelector(".ct-shelf-toggle").click();
+    plugin.toggleShelf(true);
+    await new Promise(setImmediate);
+    assert.equal(calls.dialogs.length, 1);
+    assert.equal(document.querySelectorAll('.ct-shelf-toggle[aria-expanded="true"]').length, 2);
+    assert.equal(document.querySelector(".ct-workspace .ct-shelf"), null);
+    calls.dialogs[0].element.querySelector(".ct-shelf-minimize").click();
+    assert.equal(document.querySelectorAll('.ct-shelf-toggle[aria-expanded="true"]').length, 2);
+    const shelf = plugin.shelfDialog;
+    dock.querySelector(".ct-shelf-toggle").click();
+    assert.equal(shelf.visible, false);
+    assert.equal(shelf.expanded, false);
+    assert.equal(document.querySelectorAll('.ct-shelf-toggle[aria-expanded="false"]').length, 2);
+    tab.querySelector(".ct-shelf-toggle").click();
+    assert.equal(shelf.visible, true);
+    assert.equal(shelf.expanded, false);
+    assert.equal(plugin.shelfDialog, shelf);
+    assert.equal(document.querySelectorAll('.ct-shelf-toggle[aria-expanded="true"]').length, 2);
+    plugin.toggleShelf(true);
+    assert.equal(document.querySelectorAll('.ct-shelf-toggle[aria-expanded="true"]').length, 2);
+    assert.equal(calls.dialogs.length, 1);
+    plugin.unmount(tab);
+    assert.ok(plugin.shelfDialog);
+    shelf.choose({id: "target", title: "目标"});
+    await plugin.requestShelfPlacement(plugin.store.shelfItems, "target", "move");
+    const [title, text, accept] = calls.confirmations[0];
+    assert.equal(title, "确认移动");
+    assert.match(text, /&lt;b&gt;目标/);
+    assert.equal(writes.length, 0);
+    await Promise.all([accept(), accept()]);
+    assert.deepEqual(writes, [["first", "target"], ["second", "target"]]);
+    assert.deepEqual(Array.from(plugin.store.shelfItems, item => item.id), ["second", "third"]);
+    assert.match(calls.messages.at(-1).message, /已完成 1 项/);
+    await plugin.requestShelfPlacement([plugin.store.shelfItems[0]], "target", "copy");
+    await calls.confirmations[1][5].callback();
+    assert.deepEqual(writes.slice(2), [["second", true], ["second-copy", "target"]]);
+    assert.equal(plugin.store.shelfItems.length, 2);
+    const ask = () => plugin.requestShelfPlacement(plugin.store.shelfItems, "target", "move");
+    await ask();
+    await ask();
+    assert.equal(calls.confirmations.length, 3);
+    calls.confirmations[2][3]();
+    await ask();
+    assert.equal(calls.confirmations.length, 4);
+    dock.querySelector(".ct-shelf-toggle").click();
+    assert.equal(calls.confirmations[3].closed, true);
+    await calls.confirmations[3][2]();
+    assert.equal(writes.length, 4);
+    assert.ok(plugin.shelfDialog);
+    assert.equal(plugin.shelfDialog.visible, false);
+    assert.equal(plugin.shelfDialog.expanded, true);
+    assert.equal(calls.dialogs[0].element.querySelector(".ct-shelf-ball").hidden, true);
+    assert.equal(dock.querySelector(".ct-shelf-toggle").getAttribute("aria-expanded"), "false");
+    dock.querySelector(".ct-shelf-toggle").click();
+    assert.equal(plugin.shelfDialog, shelf);
+    assert.equal(shelf.visible, true);
+    assert.equal(shelf.expanded, true);
+    assert.equal(shelf.root.querySelector("[data-operation]").disabled, false);
+    plugin.toggleShelf(false);
+    assert.equal(plugin.shelfDialog, shelf);
+    assert.equal(shelf.visible, false);
+    plugin.toggleShelf(true);
+    calls.dialogs[0].element.querySelector(".ct-shelf-close").click();
+    assert.equal(plugin.shelfDialog, null);
+});
+
 test("a late sync read cannot replace a newer local bookmark edit", async t => {
     const initial = {id: "group", name: "阅读", docs: ["old"]};
     const {plugin, calls, dom} = await pluginFor("desktop", {bookmarkGroups: [initial]});
@@ -1737,6 +2060,162 @@ test("a late sync read cannot replace a newer local bookmark edit", async t => {
     await plugin.flushSettings();
     assert.deepEqual(Array.from(plugin.store.bookmarkGroup(initial.id).docs), ["old", "local"]);
     assert.deepEqual(Array.from(calls.saved.at(-1).data.bookmarkGroups[0].docs), ["old", "local"]);
+});
+
+function iconChange(id, previous, icon) {
+    const attrs = value => value ? {id, title: id, icon: value} : {id, title: id};
+    return {action: "updateAttrs", id, rootID: id, data: {old: attrs(previous), new: attrs(icon)}};
+}
+
+test("document icons update in place across the tree, pins, recent documents, cards and bookmarks", async t => {
+    const {plugin, store, mount, document} = await focusFixture(t, {
+        bookmarkGroups: [{id: "group", parentId: null, name: "Group", docs: ["cards", "block"]}],
+    });
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    const doc = store.documents.get("box:/cards.sy");
+    store.pinnedDocs = [{...doc}];
+    store.recentDocs = [{rootID: doc.id, title: doc.title}];
+    store.api.pinnedDocs = async () => [{...doc, icon: "custom/apple.svg", hMtime: "changed"}];
+    store.api.blockInfo = async () => ({box: "box", rootID: doc.id, rootTitle: doc.title, path: doc.path});
+    const tab = mount("tab");
+    const dock = mount("dock");
+    await dock.selectBookmarkGroup("group");
+    const row = tab.tree.querySelector('[data-tree-key="box:/cards.sy"]');
+    const titles = [row, tab.pinnedTree.querySelector(".ct-tree-row"), tab.recentList.querySelector(".ct-recent-open"),
+        ...[tab, dock].map(view => view.grid.querySelector('[data-doc-id="cards"] .ct-card-title'))];
+    const block = dock.grid.querySelector('[data-doc-id="block"] .ct-card-title');
+    const send = op => plugin.eventBus.emit("ws-main", {cmd: "transactions", data: [{doOperations: [op]}]});
+    const expanded = [...store.expanded];
+    row.focus();
+    tab.scroller.scrollTop = 123;
+    send(iconChange(doc.id, "", "1f34e"));
+    for (const title of titles) assert.equal(title.querySelector(".ct-tree-icon")?.textContent, "🍎");
+    send(iconChange(doc.id, "1f34e", "custom/apple.svg"));
+    for (const title of titles) assert.equal(title.querySelector("img")?.getAttribute("src"), "/emojis/custom/apple.svg");
+    for (const title of titles) title.querySelector("img").dispatchEvent(new document.defaultView.Event("error"));
+    send(iconChange(doc.id, "custom/apple.svg", "api/icon/getDynamicIcon?type=1&amp;color=blue"));
+    for (const title of titles) assert.equal(title.querySelector("img")?.getAttribute("src"), "/api/icon/getDynamicIcon?type=1&color=blue");
+    await store.loadPinnedDocs();
+    assert.equal(store.pinnedDocs[0].hMtime, "changed");
+    assert.ok(block.querySelector('use[href="#iconQuote"]'));
+    assert.equal(document.activeElement, row);
+    assert.equal(tab.scroller.scrollTop, 123);
+    assert.deepEqual([...store.expanded], expanded);
+    assert.equal(plugin.refreshTimer, undefined);
+    assert.equal(plugin.contentTimer, undefined);
+    assert.equal(tab.recentList.querySelector(".ct-recent-open").firstChild.nodeType, 1);
+    assert.ok(titles.every(node => node.isConnected));
+    tab.render();
+    dock.render();
+    assert.ok(tab.tree.querySelector('[data-tree-key="box:/cards.sy"] img'));
+    assert.ok(dock.grid.querySelector('[data-doc-id="cards"] .ct-card-title img'));
+    send(iconChange(doc.id, "api/icon/getDynamicIcon?type=1&amp;color=blue", ""));
+    assert.ok(tab.tree.querySelector('[data-tree-key="box:/cards.sy"] use[href="#iconFile"]'));
+    for (const view of [tab, dock]) {
+        assert.equal(view.grid.querySelector('[data-doc-id="cards"] .ct-card-title').childElementCount, 1);
+    }
+});
+
+test("document icon transactions respect root IDs, mixed edits and the last change while views are closed", async t => {
+    const {plugin, store, mount} = await focusFixture(t);
+    const dock = mount("dock");
+    dock.updateLayout(420);
+    const send = (...ops) => plugin.eventBus.emit("ws-main", {cmd: "transactions", data: ops.map(op => ({doOperations: [op]}))});
+    send(iconChange("cards", "", "1f34e"), iconChange("cards", "1f34e", "1f34a"), {action: "update", id: "text"});
+    const crumb = dock.breadcrumb.querySelector(".ct-crumb-current");
+    for (const node of [crumb, dock.mobileTitle]) assert.equal(node.querySelector(".ct-tree-icon")?.textContent, "🍊");
+    assert.ok(plugin.contentTimer);
+    send({...iconChange("cards", "1f34a", "1f34e"), rootID: "other"});
+    assert.equal(crumb.querySelector(".ct-tree-icon").textContent, "🍊");
+    const pending = plugin.contentTimer;
+    send(iconChange("cards", "1f34a", ""));
+    assert.equal(plugin.contentTimer, pending);
+    assert.ok(crumb.querySelector('use[href="#iconFile"]'));
+    assert.ok(dock.mobileTitle.querySelector('use[href="#iconFile"]'));
+    plugin.unmount(dock.root);
+    send(iconChange("cards", "", "1f34e"));
+    assert.equal(mount("tab").breadcrumb.querySelector(".ct-crumb-current .ct-tree-icon")?.textContent, "🍎");
+    assert.equal(store.selection.id, "cards");
+});
+
+test("icon updates survive delayed metadata and update calendar cards without rebuilding them", async t => {
+    const {plugin, store, mount} = await focusFixture(t, {
+        calendar: {enabled: true, visible: true, lastMode: "activity"},
+    });
+    plugin.diaryService.loadRange = async () => ({});
+    const dock = mount("dock");
+    dock.updateLayout(420);
+    dock.setTreeVisible(true);
+    const doc = {id: "late", notebookId: "box", path: "/late.sy", title: "Late"};
+    let resolve;
+    store.api.childrenWithMetadata = async () => new Promise(done => { resolve = done; });
+    const loading = store.loadBranch("box", "/late.sy", "reload");
+    const send = (previous, next) => plugin.eventBus.emit("ws-main",
+        {cmd: "transactions", data: [{doOperations: [iconChange(doc.id, previous, next)]}]});
+    send("", "1f34e");
+    resolve([{...doc}]);
+    await loading;
+    store.setCalendarActivity([{...doc}], "2027-01-01");
+    const card = dock.calendarResultsGrid.querySelector(".ct-card");
+    assert.equal(card.querySelector(".ct-tree-icon")?.textContent, "🍎");
+    send("1f34e", "1f34a");
+    assert.equal(card.querySelector(".ct-tree-icon")?.textContent, "🍊");
+    assert.equal(dock.calendarResultsGrid.querySelector(".ct-card"), card);
+    dock.renderCalendarResults();
+    assert.equal(dock.calendarResultsGrid.querySelector(".ct-tree-icon")?.textContent, "🍊");
+    send("1f34a", "");
+    assert.equal(dock.calendarResultsGrid.querySelector(".ct-card-title").childElementCount, 1);
+});
+
+test("icons cannot change block bookmarks or bookmark groups that share a document ID", async t => {
+    const {plugin, store, mount} = await focusFixture(t, {
+        bookmarkGroups: [{id: "cards", parentId: null, name: "Group", icon: "1f4da", docs: ["child"]}],
+    });
+    await store.select(store.notebookSelection(store.notebooks[0]));
+    const tab = mount("tab");
+    await tab.selectBookmarkGroup("cards");
+    const label = tab.bookmarkTree.querySelector('[data-bookmark-group="cards"]');
+    plugin.eventBus.emit("ws-main", {cmd: "transactions", data: [{doOperations: [iconChange("cards", "", "1f34e")]}]});
+    assert.equal(label.querySelector(".ct-tree-icon").textContent, "📚");
+    assert.equal(tab.breadcrumb.querySelector(".ct-tree-icon").textContent, "📚");
+});
+
+test("malformed icon events are ignored and other attribute edits retain the content refresh", async t => {
+    const {plugin, store, mount} = await focusFixture(t);
+    const tab = mount("tab");
+    for (const data of [null, {}, [null], [{doOperations: {}}], [{doOperations: [
+        null, {...iconChange("cards", "", "1f34e"), data: {old: {}, new: []}},
+        {...iconChange("cards", "", "1f34e"), data: {old: {}, new: {icon: {src: "bad"}}}},
+        {...iconChange("cards", "", "1f34e"), rootID: "another"},
+    ]}]]) {
+        assert.doesNotThrow(() => plugin.eventBus.emit("ws-main", {cmd: "transactions", data}));
+    }
+    assert.equal(store.documentIcons.size, 0);
+    const op = iconChange("cards", "", "1f34e");
+    op.data.new.memo = "changed";
+    plugin.eventBus.emit("ws-main", {cmd: "transactions", data: [{doOperations: [op]}]});
+    assert.equal(tab.breadcrumb.querySelector(".ct-tree-icon").textContent, "🍎");
+    assert.ok(plugin.contentTimer);
+});
+
+test("mobile document titles receive icon changes without navigating or refreshing previews", async t => {
+    const {plugin, dom} = await pluginFor("mobile", {calendar: {enabled: false}});
+    t.after(async () => { await plugin.onunload(); dom.window.close(); });
+    const {store} = plugin;
+    const doc = {id: "note", notebookId: "box", path: "/note.sy", title: "Note"};
+    store.setNotebooks([{id: "box", name: "Notebook"}]);
+    store.documents.set("box:/note.sy", doc);
+    store.branches.set("box:/note.sy", []);
+    await store.select(store.documentSelection(doc));
+    const root = dom.window.document.body.appendChild(dom.window.document.createElement("div"));
+    plugin.mount(root, "mobile");
+    const view = plugin.views.get(root);
+    const title = view.mobileTitle;
+    plugin.eventBus.emit("ws-main", {cmd: "transactions", data: [{doOperations: [iconChange("note", "", "1f34e")]}]});
+    assert.equal(title.querySelector(".ct-tree-icon").textContent, "🍎");
+    assert.equal(view.mobileTitle, title);
+    assert.equal(store.selection.id, "note");
+    assert.equal(plugin.contentTimer, undefined);
 });
 
 test("native sort notifications reorder notebook and pinned trees while preserving scroll and focus", async t => {
